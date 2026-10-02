@@ -18,10 +18,10 @@ jobs:
       uses: actions/checkout@v4
 
     # 2. 設定 Python 環境
-    - name: Set up Python 3.11
+    - name: Set up Python 3.12
       uses: actions/setup-python@v5
       with:
-        python-version: '3.11'
+        python-version: '3.12'
         # 自動快取 pip 套件，加速後續 CI 執行時間
         cache: 'pip'
 
@@ -30,7 +30,6 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-        pip install django
 
     # 4. 檢查語法與程式碼風格 (靜態檢查)
     - name: Lint with flake8
