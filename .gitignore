@@ -1,0 +1,18 @@
+# 虛擬環境
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Python 快取檔
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 本地資料庫與環境變數檔
+*.sqlite3
+.env
+
+# VS Code 設定
+.vscode/
