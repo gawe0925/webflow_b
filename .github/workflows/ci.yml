@@ -1,0 +1,45 @@
+name: Django CI
+
+# 觸發條件：當有人 push 到 main 分支，或對 main 提出 Pull Request 時執行
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build-and-test:
+    # 使用最新版的 Ubuntu 虛擬機器執行
+    runs-on: ubuntu-latest
+
+    steps:
+    # 1. 複製（Checkout）專案程式碼到 Runner 機器上
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    # 2. 設定 Python 環境
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        # 自動快取 pip 套件，加速後續 CI 執行時間
+        cache: 'pip'
+
+    # 3. 安裝依賴套件 (需求：專案中需有 requirements.txt)
+    - name: Install Dependencies
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        pip install django
+
+    # 4. 檢查語法與程式碼風格 (靜態檢查)
+    - name: Lint with flake8
+      run: |
+        pip install flake8
+        # 停用一些常見但較不嚴格的警報，並檢查語法錯誤
+        flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+
+    # 5. 執行 Django 單元測試
+    - name: Run Django Tests
+      run: |
+        python manage.py test
