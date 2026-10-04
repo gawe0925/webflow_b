@@ -82,6 +82,8 @@ DATABASES = {
     }
 }
 
+# Replace the default user model with your custom model
+AUTH_USER_MODEL = 'websterpak.User'
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
