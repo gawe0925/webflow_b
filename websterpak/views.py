@@ -29,12 +29,6 @@ class PatientBatchVIewSet(ModelViewSet):
     permission_classes = [IsAuthenticated]
 
 
-class BatchHistoryVIewSet(ModelViewSet):
-    queryset = BatchHistory
-    serializer_class = BatchHistorySerializer
-    permission_classes = [IsAuthenticated]
-
-
 class PackVIewSet(ModelViewSet):
     queryset = Pack
     serializer_class = PackSerializer
