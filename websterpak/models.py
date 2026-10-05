@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import AbstractUser
+from simple_history.models import HistoricalRecords
 from django.contrib.auth.hashers import make_password, check_password
 
 
@@ -33,8 +34,7 @@ class Staff(models.Model):
     # 資料庫存整數 SmallInteger
     role = models.SmallIntegerField(choices=Role.choices, default=Role.ASSISTANT)
     is_active = models.BooleanField(default=True)
-    # only manager can manage staffs
-    is_manager = models.BooleanField(default=False)
+
     # the right to see dispensary kanban
     can_view_all = models.BooleanField(default=False)
 
@@ -42,7 +42,7 @@ class Staff(models.Model):
         unique_together = ('pharmacy', 'staff_code')
 
     def __str__(self):
-        return f"[{self.staff_code}] {self.name} - {self.pharmacy.name}"
+        return f"[{self.staff_code}] {self.name} - {self.pharmacy.pharmacy_name}"
 
     # Helper Methods: PIN 碼加密與驗證
     def set_pin(self, raw_pin):
@@ -50,6 +50,26 @@ class Staff(models.Model):
 
     def check_pin(self, raw_pin):
         return check_password(raw_pin, self.pin_code)
+    
+    @property
+    def is_admin(self):
+        return self.role == self.Role.ADMIN
+    
+    @property
+    def is_pharmacist(self):
+        return self.role == self.Role.PHARMACIST
+    
+    @property
+    def is_manager(self):
+        return self.role == self.Role.MANAGER
+    
+    @property
+    def is_dispenser(self):
+        return self.role == self.Role.DISPENSER
+
+    @property
+    def is_assistant(self):
+        return self.role == self.Role.ASSISTANT
 
 
 class Patient(models.Model):
@@ -62,7 +82,7 @@ class Patient(models.Model):
         unique_together = ('user', 'patient_code')
 
     def __str__(self):
-        return f"{self.patient_code} ({self.User.code})"
+        return f"{self.patient_code} ({self.user.code})"
 
 
 class PatientBatch(models.Model):
@@ -84,7 +104,7 @@ class PatientBatch(models.Model):
 
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='batches')
     week_supply = models.IntegerField(default=1)
-    notes = models.TextField(max_length=500)
+    notes = models.TextField(null=True, blank=True, max_length=500)
     start_date = models.DateField(null=True, blank=True)
     status = models.SmallIntegerField(choices=Status.choices, default=Status.TODO)
     payment_status = models.SmallIntegerField(choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
@@ -96,27 +116,11 @@ class PatientBatch(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # django_simple_history to record updates
+    history = HistoricalRecords()
+
     def __str__(self):
         return f"Batch #{self.id} | Patient: {self.patient.patient_code} | Status: {self.get_status_display()}"
-
-
-class BatchHistory(models.Model):
-    batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='histories')
-    pre_status = models.SmallIntegerField(choices=PatientBatch.Status.choices)
-    new_status = models.SmallIntegerField(choices=PatientBatch.Status.choices)
-
-    pre_payment_status = models.SmallIntegerField(choices=PatientBatch.PaymentStatus.choices)
-    new_payment_status = models.SmallIntegerField(choices=PatientBatch.PaymentStatus.choices)
-
-    # Tracking responsibility (null=True, on_delete=models.SET_NULL prevents losing logs if staff is deleted)
-    last_modified_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True)
-
-    # Audit timestamps
-    updated_at = models.DateTimeField(auto_now=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    def __str__(self):
-        return f"Batch #{self.batch_id} | Status: {self.get_pre_status_display()} -> {self.get_new_status_display()}"
 
 
 class Pack(models.Model):
