@@ -7,7 +7,7 @@ from google.genai.errors import APIError
 from .tools import search_websterpaks
 from .prompts import SYSTEM_PROMPT
 
-logger = logging.getLogger(__name__)
+log = logging.getLogger(__name__)
 
 class GeminiService:
     """
@@ -80,10 +80,10 @@ class GeminiService:
             return response.text
 
         except APIError as e:
-            logger.error(f"Gemini API Error: {e}")
+            log.error(f"Gemini API Error: {e}")
             if getattr(e, 'code', None) == 429:
                 return "AI service quota limit reached. Please try again later."
             return f"AI service temporarily unavailable: {e.message}"
         except Exception as e:
-            logger.error(f"Unexpected Error: {e}")
+            log.error(f"Unexpected Error: {e}")
             return "An unexpected system error occurred. Please contact the administrator."

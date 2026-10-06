@@ -5,22 +5,22 @@ from rest_framework.permissions import BasePermission, SAFE_METHODS
 class IsPharmacy(BasePermission):
 
     def has_permission(self, request, view, obj):
-        return request.user.is_authenticated and request.user == obj.patient.user
+        return request.pharmacy.is_authenticated and request.pharmacy == obj.patient.pharmacy
 
 
 class IsAdmin(BasePermission):
 
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.is_admin
+        return bool(request.staff and request.staff.is_admin)
     
 
 class IsPharmacist(BasePermission):
 
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.is_pharmacist
+        return bool(request.staff and request.staff.is_pharmacist)
     
 
 class IsManager(BasePermission):
 
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.is_manager
+        return bool(request.staff and request.staff.is_manager)

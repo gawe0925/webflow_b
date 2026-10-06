@@ -4,11 +4,11 @@ from simple_history.models import HistoricalRecords
 from django.contrib.auth.hashers import make_password, check_password
 
 
-class User(AbstractUser):
+class Pharmacy(AbstractUser):
     email = models.EmailField(max_length=50, unique=True)
     pharmacy_name = models.CharField(max_length=100)
     code = models.CharField(max_length=10, unique=True)
-    has_authorised = models.BooleanField(default=False)
+    has_authorized = models.BooleanField(default=False)
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username']
@@ -25,7 +25,7 @@ class Staff(models.Model):
         DISPENSER = 4, 'Dispenser'
         ASSISTANT = 5, 'Retail Assistant'
 
-    pharmacy = models.ForeignKey(User, on_delete=models.CASCADE, related_name='staffs')
+    pharmacy = models.ForeignKey(Pharmacy, on_delete=models.CASCADE, related_name='staffs')
     name = models.CharField(max_length=50)
     staff_code = models.CharField(max_length=10)
     # second login page password
@@ -73,16 +73,16 @@ class Staff(models.Model):
 
 
 class Patient(models.Model):
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='patients')
+    pharmacy = models.ForeignKey(Pharmacy, on_delete=models.CASCADE, related_name='patients')
     patient_code = models.CharField(max_length=10)
     has_pak_fee = models.BooleanField(default=True)
     is_active = models.BooleanField(default=True)
 
     class Meta:
-        unique_together = ('user', 'patient_code')
+        unique_together = ('pharmacy', 'patient_code')
 
     def __str__(self):
-        return f"{self.patient_code} ({self.user.code})"
+        return f"{self.patient_code} ({self.pharmacy.code})"
 
 
 class PatientBatch(models.Model):
@@ -116,8 +116,8 @@ class PatientBatch(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
-    # django_simple_history to record updates
-    history = HistoricalRecords()
+    # django_simple_history to record updates, use Staff as history_user instead of Pharmacy model
+    history = HistoricalRecords(user_model='websterpak.Staff')
 
     def __str__(self):
         return f"Batch #{self.id} | Patient: {self.patient.patient_code} | Status: {self.get_status_display()}"

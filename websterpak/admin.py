@@ -1,16 +1,16 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
-from .models import User, Staff, Patient, PatientBatch, Pack, BatchAttachment
+from .models import Pharmacy, Staff, Patient, PatientBatch, Pack, BatchAttachment
 
 
-# 1. 客製化 User (Pharmacy) 的 Admin 顯示
-@admin.register(User)
+# 1. 客製化 Pharmacy (Pharmacy) 的 Admin 顯示
+@admin.register(Pharmacy)
 class PharmacyUserAdmin(BaseUserAdmin):
-    list_display = ('email', 'pharmacy_name', 'code', 'has_authorised', 'is_active')
+    list_display = ('email', 'pharmacy_name', 'code', 'has_authorized', 'is_active')
     
     # 1. 修改編輯頁面的欄位分組
     fieldsets = BaseUserAdmin.fieldsets + (
-        ('Pharmacy Info', {'fields': ('pharmacy_name', 'code', 'has_authorised')}),
+        ('Pharmacy Info', {'fields': ('pharmacy_name', 'code', 'has_authorized')}),
     )
 
     # 2. 修改「新增頁面」的欄位（讓新增時就能填 code）
@@ -33,8 +33,8 @@ class StaffAdmin(admin.ModelAdmin):
 # 3. 註冊 Patient
 @admin.register(Patient)
 class PatientAdmin(admin.ModelAdmin):
-    list_display = ('patient_code', 'user', 'has_pak_fee', 'is_active')
-    list_filter = ('is_active', 'user')
+    list_display = ('patient_code', 'pharmacy', 'has_pak_fee', 'is_active')
+    list_filter = ('is_active', 'pharmacy')
     search_fields = ('patient_code',)
 
 
