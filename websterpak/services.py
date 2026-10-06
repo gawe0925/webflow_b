@@ -113,6 +113,9 @@ def validate_role_update(instance, requested_user, validated_data):
     log.debug("validate_role_update finished")
 
 def update_staff(instance, validated_data, pin_code=None):
+    
+    validated_data.pop('staff_code', None)
+    
     log.debug(f"update_staff start - instance: {instance.staff_code}")
     try:
         for attr, value in validated_data.items():
