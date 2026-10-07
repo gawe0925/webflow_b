@@ -7,7 +7,7 @@ log = logging.getLogger(__name__)
 
 CAN_VIEW_ROLE = ['Admin', 'Pharmacist', 'Manager', 'Dispenser']
 
-# ========================== Update Staff =========================
+# ========================== Create Staff =========================
 def create_staff(validated_data, request):
     log.info(f"create_staff process begin")
     pharmacy = request.pharmacy
@@ -131,6 +131,126 @@ def update_staff(instance, validated_data, pin_code=None):
         log.error(f"update_staff failed - instance: {instance.staff_code}: {e}", exc_info=True)
         raise
 
+# ========================== Create Patient =========================
+def create_patient(validated_data, request):
+    log.info(f"create_patient process begin")
+    pharmacy = request.pharmacy
+    user = request.staff
+
+    new_patient_code = validated_data.get('patient_code', None)
+    if not new_patient_code:
+        log.debug("Invalid patient_code")
+        raise serializers.ValidationError({"patient_code": "Invalid patient_code"})
+    
+    validated_data['patient_code'] = new_patient_code.upper()
+
+    if not pharmacy.has_authorized:
+        log.debug("Pharmacy license unauthorized")
+        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+    
+    if not (user and (user.is_admin or user.is_manager)):
+        log.debug("requested_user unauthorized")
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+    
+    validated_data['pharmacy'] = pharmacy
+
+    if Patient.objects.filter(pharmacy=pharmacy, patient_code=validated_data.get('patient_code')).exists():
+        raise serializers.ValidationError({"patient_code": "Patient code already exists"})
+    
+    try:
+        new_patient = Patient(**validated_data)
+        new_patient.save()
+        return new_patient
+    except IntegrityError as e:
+        log.warning(f"Integrity error in create_staff: {e}")
+        raise serializers.ValidationError({"patient_code": "Patient code already exists"})
+        
+    except serializers.ValidationError:
+        raise
+        
+    except Exception as e:
+        log.error(f"create_patient failed: {e}", exc_info=True)
+        raise
+
+# ========================== Update Patient =========================
+def update_patient(instance, validated_data):
+    validated_data.pop('patient_code')
+
+    log.debug(f"update_patient start - instance: {instance.patient_code}")
+    try:
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        instance.save()
+
+        log.info(f"update_patient succeed - member updated: {instance.patient_code}")
+        return instance
+
+    except Exception as e:
+        log.error(f"update_patient failed - instance: {instance.patient_code}: {e}", exc_info=True)
+        raise
+
+# ========================== Create PatientBatch =========================
+def create_patient_batch(validated_data, request):
+    log.info(f"create_patient_batch process begin")
+    pharmacy = request.pharmacy
+    user = request.staff
+
+    new_week_supply = validated_data.get('week_supply', None)
+    new_start_date = validated_data.get('start_date', None)
+    if not new_week_supply:
+        log.debug("week_supply is required")
+        raise serializers.ValidationError({"week_supply": "week_supply is required"})
+    elif not new_start_date:
+        log.debug("start_date is required")
+        raise serializers.ValidationError({"start_date": "start_date is required"})
+    
+    validated_data['patient_code'] = int(new_week_supply)
+
+    if not pharmacy.has_authorized:
+        log.debug("Pharmacy license unauthorized")
+        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+    
+    if not (user and (user.is_admin or user.is_manager)):
+        log.debug("requested_user unauthorized")
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+    
+    validated_data['pharmacy'] = pharmacy
+
+    if Patient.objects.filter(pharmacy=pharmacy, patient_code=validated_data.get('patient_code')).exists():
+        raise serializers.ValidationError({"patient_code": "Patient code already exists"})
+    
+    try:
+        new_patient = Patient(**validated_data)
+        new_patient.save()
+        return new_patient
+    except IntegrityError as e:
+        log.warning(f"Integrity error in create_staff: {e}")
+        raise serializers.ValidationError({"patient_code": "Patient code already exists"})
+        
+    except serializers.ValidationError:
+        raise
+        
+    except Exception as e:
+        log.error(f"create_patient failed: {e}", exc_info=True)
+        raise
+
+# ========================== Update PatientBatch =========================
+def update_patient_batch(instance, validated_data):
+
+    log.debug(f"update_patient start - instance: {instance.patient_code}")
+    try:
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        instance.save()
+
+        log.info(f"update_patient succeed - member updated: {instance.patient_code}")
+        return instance
+
+    except Exception as e:
+        log.error(f"update_patient failed - instance: {instance.patient_code}: {e}", exc_info=True)
+        raise
 
 # ============================ History ============================
 def recent_histories(obj):

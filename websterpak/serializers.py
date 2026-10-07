@@ -39,45 +39,105 @@ class StaffSerializer(serializers.ModelSerializer):
 
 
 class PatientSerializer(serializers.ModelSerializer):
+    pharmacy = serializers.ReadOnlyField(source='pharmacy.username')
 
     class Meta:
         model = Patient
         fields = '__all__'
 
-
-class HistoricalBatchSerializer(serializers.ModelSerializer):
-    modified_by = serializers.SerializerMethodField()
-    status_display = serializers.CharField(source='get_status_display')
-
-    class Meta:
-        # 指向套件自動生成的 Historical Model
-        model = PatientBatch.history.model
-        fields = ['history_date', 'modified_by', 'status_display', 'history_change_reason']
-
-    def get_modified_by(self, obj):
-        return obj.history_user.name if obj.history_user else "System"
-
-
-class PatientBatchSerializer(serializers.ModelSerializer):
-    recent_histories = serializers.SerializerMethodField()
-
-    class Meta:
-        model = PatientBatch
-        fields = '__all__'
-
-    def get_recent_histories(self, obj):
-        return HistoricalBatchSerializer(services.recent_histories(obj), many=True).data
-
+    def create(self, validated_data):
+        request = self.context['request']
+        return services.create_patient(validated_data, request)
+    
+    def update(self, instance, validated_data):
+        return services.update_patient(instance, validated_data)
+    
 
 class PackSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Pack
         fields = '__all__'
+
+    def create(self, validated_data):
+        pass
+
+    def update(self, instance, validated_data):
+        pass
         
+
+class HistoricalBatchSerializer(serializers.ModelSerializer):
+    modified_by = serializers.SerializerMethodField()
+    status_display = serializers.CharField(source='get_status_display')
+    last_modified_by_name = serializers.ReadOnlyField(source='last_modified_by.name')
+
+    class Meta:
+        # 指向套件自動生成的 Historical Model
+        model = PatientBatch.history.model
+        fields = ['history_date', 'modified_by', 'last_modified_by_name', 'status_display', 'history_change_reason']
+
+    def get_modified_by(self, obj):
+        return obj.history_user.name if obj.history_user else "System"
+
+
+class PatientBatchSerializer(serializers.ModelSerializer):
+    """
+    Serializer for PatientBatch entities.
+    
+    Includes nested serializers (`patient_info` and `packs`) for GET responses
+    to supply the frontend Kanban board with full context in a single query,
+    eliminating N+1 API requests for patient details and pack progress.
+    """
+    recent_histories = serializers.SerializerMethodField()
+    patient = serializers.PrimaryKeyRelatedField(queryset=Patient.objects.all())
+    
+    last_modified_by_name = serializers.SerializerMethodField()
+    patient_info = PatientSerializer(source='patient', read_only=True)
+    packs = PackSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = PatientBatch
+        fields = [
+            'id',
+            'patient', 
+            'patient_info',
+            'week_supply', 
+            'notes', 
+            'start_date', 
+            'status', 
+            'payment_status',
+            'last_modified_by',
+            'last_modified_by_name',
+            'updated_at', 
+            'created_at', 
+            'recent_histories', 
+            'packs'
+        ]
+
+    def get_recent_histories(self, obj):
+        return HistoricalBatchSerializer(services.recent_histories(obj), many=True).data
+    
+    def get_last_modified_by_name(self, obj):
+        if obj.last_modified_by:
+            return obj.last_modified_by.name
+        return None
+    
+    def create(self, validated_data):
+        request = self.context['request']
+        return services.create_patient(validated_data, request)
+    
+    def update(self, instance, validated_data):
+        return services.update_patient(instance, validated_data)
+
 
 class BatchAttachmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = BatchAttachment
         fields = '__all__'
+
+    def create(self, validated_data):
+        pass
+
+    def update(self, instance, validated_data):
+        pass

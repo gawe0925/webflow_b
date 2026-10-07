@@ -52,6 +52,29 @@ class PatientBatchAdmin(admin.ModelAdmin):
     search_fields = ('patient__patient_code',)
     inlines = [PackInline]  # 這樣你在看 Batch 的時候，下面可以直接看到隸屬的 Packs！
 
+    def save_model(self, request, obj, form, change):
+        staff = getattr(request, 'staff', None)
+
+        if not staff and request.user.is_authenticated:
+            if request.user.is_superuser:
+                staff, _ = Staff.objects.get_or_create(
+                    staff_code="0",
+                    defaults={
+                        "pharmacy": obj.patient.pharmacy if obj.patient else request.user,
+                        "name": "System Superuser",
+                        "role": Staff.Role.ADMIN,
+                        "is_active": True,
+                    }
+                )
+            else:
+                staff = Staff.objects.filter(pharmacy=request.user, role=Staff.Role.ADMIN).first()
+
+        if staff:
+            obj._history_user = staff          # 給 simple_history 歷史紀錄用
+            obj.last_modified_by = staff       # 🌟 關鍵：同時存入 Model 本體的 last_modified_by 欄位！
+
+        super().save_model(request, obj, form, change)
+
 
 # 5. 註冊 BatchAttachment
 @admin.register(BatchAttachment)
