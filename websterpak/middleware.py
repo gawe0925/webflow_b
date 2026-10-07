@@ -10,7 +10,7 @@ class StaffAuthenticationMiddleware(MiddlewareMixin):
     def process_request(self, request):
         # 預設將 request.staff 設為 None
         request.staff = None
-        print('??')
+        
         try:
             jwt_auth = JWTAuthentication()
             auth_result = jwt_auth.authenticate(request)

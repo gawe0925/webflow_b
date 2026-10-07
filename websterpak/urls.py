@@ -1,10 +1,12 @@
 from django.urls import path
-from .views import StaffVIewSet
+from .views import *
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
-router = DefaultRouter()    
-router.register(r'', StaffVIewSet, basename='staff')
+router = DefaultRouter(trailing_slash=False)
+router.register(r'staff', StaffVIewSet, basename='staff')
+router.register(r'patients', PatientVIewSet, basename='patient')
+router.register(r'batches', PatientBatchVIewSet, basename='batches')
 
 urlpatterns = [
     path('', include(router.urls)),

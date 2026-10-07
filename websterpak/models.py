@@ -79,7 +79,12 @@ class Patient(models.Model):
     is_active = models.BooleanField(default=True)
 
     class Meta:
-        unique_together = ('pharmacy', 'patient_code')
+        constraints = [
+            models.UniqueConstraint(
+                fields=['pharmacy', 'patient_code'], 
+                name='unique_pharmacy_patient_code'
+            )
+        ]
 
     def __str__(self):
         return f"{self.patient_code} ({self.pharmacy.code})"
@@ -119,18 +124,33 @@ class PatientBatch(models.Model):
     # django_simple_history to record updates, use Staff as history_user instead of Pharmacy model
     history = HistoricalRecords(user_model='websterpak.Staff')
 
+    def get_history_user(self, request):
+        # 專門為 API 管道服務：嚴格取用兩階段驗證過後的 request.staff
+        if getattr(request, 'staff', None) is not None:
+            return request.staff
+        return None
+
     def __str__(self):
         return f"Batch #{self.id} | Patient: {self.patient.patient_code} | Status: {self.get_status_display()}"
 
 
 class Pack(models.Model):
     batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='packs')
+    pack_number = models.PositiveSmallIntegerField(default=1)
     # Unique barcode string printed on the physical Pack label
     barcode = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
     is_packed = models.BooleanField(default=False)
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['batch', 'pack_number'], 
+                name='unique_pack_per_batch'
+            )
+        ]
+
     def __str__(self):
-        return f"{self.barcode}"
+        return f"Batch #{self.batch_id} - Pack {self.pack_number} ({self.barcode or 'No Barcode'})"
     
 
 class BatchAttachment(models.Model):

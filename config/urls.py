@@ -27,7 +27,7 @@ urlpatterns = [
 
     path('api/ai/', include('ai_engine.urls')),
 
-    path('staff/', include('websterpak.urls')),
+    path('', include('websterpak.urls')),
 
     path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
 ]
