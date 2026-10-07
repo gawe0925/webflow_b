@@ -136,7 +136,7 @@ class PatientBatch(models.Model):
 
 class Pack(models.Model):
     batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='packs')
-    pack_number = models.PositiveSmallIntegerField(default=1)
+    pack_number = models.PositiveSmallIntegerField(help_text="Pack sequence number (e.g., 1, 2, 3...)")
     # Unique barcode string printed on the physical Pack label
     barcode = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
     is_packed = models.BooleanField(default=False)
