@@ -42,7 +42,8 @@ class PatientAdmin(admin.ModelAdmin):
 class PackInline(admin.TabularInline):
     """ Allows viewing/editing Packs directly inside the PatientBatch page """
     model = Pack
-    extra = 1  # 預設多給 1 行空白的 Pack 供填寫
+    extra = 0  # 預設多給 1 行空白的 Pack 供填寫
+    fields = ('pack_number', 'barcode', 'is_packed')
 
 
 @admin.register(PatientBatch)
