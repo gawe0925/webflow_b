@@ -2,14 +2,30 @@ import logging
 from rest_framework import serializers
 from .models import *
 from django.db import IntegrityError
+from django.db.models import Max
+from django.db import transaction
+from django.db.models import F
 
 log = logging.getLogger(__name__)
 
-CAN_VIEW_ROLE = ['Admin', 'Pharmacist', 'Manager', 'Dispenser']
+CAN_VIEW_ROLE = {'Admin', 'Pharmacist', 'Manager', 'Dispenser'}
+PATIENT_MANAGE_ROLE = {"ADMIN", "MANAGER", "PHARMACIST"}
 
-# ========================== Create Staff =========================
-def create_staff(validated_data, request):
-    log.info(f"create_staff process begin")
+def valid_manage_staff_request(request):
+    pharmacy = request.pharmacy
+    user = request.staff
+
+    if not pharmacy.has_authorized:
+        log.debug("Pharmacy license unauthorized")
+        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+
+    if not (user and (user.is_admin or user.is_manager)):
+        log.debug("requested_user unauthorized")
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+    
+    return (pharmacy, user)
+    
+def valid_manage_patient_request(request):
     pharmacy = request.pharmacy
     user = request.staff
 
@@ -17,10 +33,16 @@ def create_staff(validated_data, request):
         log.debug("Pharmacy license unauthorized")
         raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
     
-    # 修正位元運算子 or 為邏輯運算子 or，避免位元運算優先權問題
-    if not (user and (user.is_admin or user.is_manager)):
+    if not (user and user.role in PATIENT_MANAGE_ROLE):
         log.debug("requested_user unauthorized")
         raise serializers.ValidationError({"requested_user": "Unauthorized"})
+    
+    return (pharmacy, user)
+
+# ========================== Create Staff =========================
+def create_staff(validated_data, request):
+    log.info(f"create_staff process begin")
+    pharmacy, _ = valid_manage_staff_request(request)
 
     validated_data['pharmacy'] = pharmacy
     pin_code = validated_data.pop('pin_code', None)
@@ -61,49 +83,37 @@ def create_staff(validated_data, request):
         raise
 
 # ========================== Update Staff =========================
-def validate_deactivation(instance, requested_user, validated_data):
-    log.debug(f"validate_deactivation start - instance: {instance}, requested_user: {requested_user}")
-    if not requested_user:
-        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+def validate_staff_update(instance, request, validated_data):
+    _, user = valid_manage_staff_request(request)
+    log.debug(f"validate_deactivation start - instance: {instance}, user: {user}")
+    if not user:
+        raise serializers.ValidationError({"user": "Unauthorized"})
 
     if validated_data.get('is_active', True) is False:
         if instance.is_admin:
             raise serializers.ValidationError({"is_active": "Cannot deactivate admin accounts"})
-        if not (requested_user.is_admin or requested_user.is_manager):
-            raise serializers.ValidationError({"is_active": "Unauthorized"})
-        if instance == requested_user:
+
+        if instance == user:
             raise serializers.ValidationError({"is_active": "Cannot deactivate yourself"})
 
     log.debug("validate_deactivation finished")
 
-def validate_role_update(instance, requested_user, validated_data):
-    log.debug(f"validate_role_update start - instance: {instance}, requested_user: {requested_user}")
-
-    # 1. 未認證的操作人員
-    if not requested_user:
-        raise serializers.ValidationError({"detail": "Staff authentication required"})
-
+    log.debug(f"validate_role_update start - instance: {instance}, user: {user}")
     new_role = validated_data.get('role', None)
 
     if new_role is not None:
-        # 2. 不能修改 Admin 的角色
         if instance.is_admin:
             raise serializers.ValidationError({"role": "Cannot update admin role"})
 
-        # 3. 只有 Admin 或 Manager 才可以修改角色
-        if not (requested_user.is_admin or requested_user.is_manager):
-            raise serializers.ValidationError({"role": "Unauthorized to update staff role"})
-
-        # 4. Manager 不能修改自己的角色
-        if instance == requested_user and not requested_user.is_admin:
+        if instance == user and not user.is_admin:
             raise serializers.ValidationError({"role": "Managers cannot change their own role"})
 
-        # 5. 安全地驗證 role 是否在合法 Choices 中，防止無效 input 導致 Crash
+        # 安全地驗證 role 是否在合法 Choices 中，防止無效 input 導致 Crash
         valid_roles = [choice[0] for choice in Staff.Role.choices]
         if new_role not in valid_roles:
             raise serializers.ValidationError({"role": f"Invalid role choice. Valid options are: {valid_roles}"})
 
-        # 6. 安全更新 can_view_all 權限
+        # 安全更新 can_view_all 權限
         # 直接使用 dict 比對，免去建立物件實例的開銷與風險
         role_display_map = dict(Staff.Role.choices)
         role_display_name = role_display_map.get(new_role)
@@ -148,7 +158,7 @@ def create_patient(validated_data, request):
         log.debug("Pharmacy license unauthorized")
         raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
     
-    if not (user and (user.is_admin or user.is_manager)):
+    if not (user and user.role in PATIENT_MANAGE_ROLE):
         log.debug("requested_user unauthorized")
         raise serializers.ValidationError({"requested_user": "Unauthorized"})
     
@@ -193,11 +203,12 @@ def update_patient(instance, validated_data):
 # ========================== Create PatientBatch =========================
 def create_patient_batch(validated_data, request):
     log.info(f"create_patient_batch process begin")
-    pharmacy = request.pharmacy
-    user = request.staff
+    pharmacy, _ = valid_manage_patient_request(request)
 
     new_week_supply = validated_data.get('week_supply', None)
     new_start_date = validated_data.get('start_date', None)
+    patient_id = validated_data.get('patient', None)
+    patient = Patient.objects.filter(pharmacy=pharmacy, patient=patient_id)
     if not new_week_supply:
         log.debug("week_supply is required")
         raise serializers.ValidationError({"week_supply": "week_supply is required"})
@@ -205,25 +216,29 @@ def create_patient_batch(validated_data, request):
         log.debug("start_date is required")
         raise serializers.ValidationError({"start_date": "start_date is required"})
     
-    validated_data['patient_code'] = int(new_week_supply)
-
-    if not pharmacy.has_authorized:
-        log.debug("Pharmacy license unauthorized")
-        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+    if not (patient_id or patient.exists()):
+        log.debug("patient not existed")
+        raise serializers.ValidationError({"patient": "patient not existed"})
     
-    if not (user and (user.is_admin or user.is_manager)):
-        log.debug("requested_user unauthorized")
-        raise serializers.ValidationError({"requested_user": "Unauthorized"})
-    
-    validated_data['pharmacy'] = pharmacy
-
-    if Patient.objects.filter(pharmacy=pharmacy, patient_code=validated_data.get('patient_code')).exists():
-        raise serializers.ValidationError({"patient_code": "Patient code already exists"})
+    validated_data['week_supply'] = int(new_week_supply)
+    validated_data['patient'] = patient
     
     try:
-        new_patient = Patient(**validated_data)
-        new_patient.save()
-        return new_patient
+        new_batch = PatientBatch(**validated_data)
+        new_batch.save()
+
+        num = 1
+        pack_list = []
+        for _ in range(int(new_week_supply)):
+            pack_list.append(
+                Pack(batch=new_batch, pack_number=num)
+            )
+            num += 1
+        print('??? ==========')
+        a = Pack.objects.bulk_create(pack_list)
+        print(a, 'ok ========')
+
+        return new_batch
     except IntegrityError as e:
         log.warning(f"Integrity error in create_staff: {e}")
         raise serializers.ValidationError({"patient_code": "Patient code already exists"})
@@ -236,9 +251,11 @@ def create_patient_batch(validated_data, request):
         raise
 
 # ========================== Update PatientBatch =========================
-def update_patient_batch(instance, validated_data):
-
+def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance: {instance.patient_code}")
+
+    valid_manage_patient_request(request)
+
     try:
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
@@ -251,6 +268,65 @@ def update_patient_batch(instance, validated_data):
     except Exception as e:
         log.error(f"update_patient failed - instance: {instance.patient_code}: {e}", exc_info=True)
         raise
+
+# ========================== Create Pack =========================
+def create_packs(validated_data, request):
+    log.info(f"create_pack process begin")
+    batch = validated_data.pop('batch', None)
+    barcode = validated_data.pop('barcode', None)
+    pharmacy = request.pharmacy
+    user = request.staff
+    
+    if not batch:
+        raise serializers.ValidationError({"batch": "batch is required"})
+    
+    if not pharmacy.has_authorized:
+        log.debug("Pharmacy license unauthorized")
+        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+    
+    if not (user and user.role in PATIENT_MANAGE_ROLE):
+        log.debug("requested_user unauthorized")
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+    
+    max_num = Pack.objects.filter(batch=batch).aggregate(
+        Max('pack_number'))['pack_number__max'] or 0
+    
+    next_num = max_num + 1
+
+    pack = Pack.objects.create(
+        batch=batch,
+        pack_number=next_num,
+        barcode=barcode
+    )
+    log.info(f"create_pack succeed - pack_number: {pack.pack_number}")
+    return pack
+
+# ========================== Delete Pack =========================
+def delete_pack_and_reorder(instance, request):
+    pharmacy = request.pharmacy
+    user = request.staff
+
+    if not pharmacy.has_authorized:
+        log.debug("Pharmacy license unauthorized")
+        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+    
+    if not (user and user.role in PATIENT_MANAGE_ROLE):
+        log.debug("requested_user unauthorized")
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+
+    batch = instance.batch
+    delete_number = instance.pack_number
+
+    with transaction.atomic():
+
+        instance.delete()
+
+        Pack.objects.filter(
+            batch=batch,
+            pack_number__gt=delete_number
+        ).update(
+            pack_number=F('pack_number') - 1
+        )
 
 # ============================ History ============================
 def recent_histories(obj):

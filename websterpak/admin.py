@@ -53,15 +53,17 @@ class PatientBatchAdmin(admin.ModelAdmin):
     search_fields = ('patient__patient_code',)
     inlines = [PackInline]  # 這樣你在看 Batch 的時候，下面可以直接看到隸屬的 Packs！
 
-    def save_model(self, request, obj, form, change):
+    def _get_history_staff(self, request, obj=None):
+        """ 輔助函式：取得可用於 Audit Log 的 Staff 實體 """
         staff = getattr(request, 'staff', None)
-
         if not staff and request.user.is_authenticated:
             if request.user.is_superuser:
+                # 🌟 抓取或建立 staff_code='0' 的 System Superuser
+                pharmacy_instance = obj.patient.pharmacy if (obj and hasattr(obj, 'patient') and obj.patient) else request.user
                 staff, _ = Staff.objects.get_or_create(
                     staff_code="0",
                     defaults={
-                        "pharmacy": obj.patient.pharmacy if obj.patient else request.user,
+                        "pharmacy": pharmacy_instance,
                         "name": "System Superuser",
                         "role": Staff.Role.ADMIN,
                         "is_active": True,
@@ -69,12 +71,30 @@ class PatientBatchAdmin(admin.ModelAdmin):
                 )
             else:
                 staff = Staff.objects.filter(pharmacy=request.user, role=Staff.Role.ADMIN).first()
+        return staff
 
+    def save_model(self, request, obj, form, change):
+        """ 處理 Admin 儲存操作 """
+        staff = self._get_history_staff(request, obj)
         if staff:
-            obj._history_user = staff          # 給 simple_history 歷史紀錄用
-            obj.last_modified_by = staff       # 🌟 關鍵：同時存入 Model 本體的 last_modified_by 欄位！
-
+            obj._history_user = staff
+            obj.last_modified_by = staff
         super().save_model(request, obj, form, change)
+
+    def delete_model(self, request, obj):
+            """ 🌟 關鍵修復：處理 Admin 單筆刪除操作 """
+            staff = self._get_history_staff(request, obj)
+            if staff:
+                obj._history_user = staff
+            super().delete_model(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        """ 🌟 關鍵修復：處理 Admin 勾選批次刪除操作 """
+        for obj in queryset:
+            staff = self._get_history_staff(request, obj)
+            if staff:
+                obj._history_user = staff
+            obj.delete()
 
 
 # 5. 註冊 BatchAttachment

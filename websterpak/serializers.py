@@ -29,11 +29,10 @@ class StaffSerializer(serializers.ModelSerializer):
         return services.create_staff(validated_data, request)
 
     def update(self, instance, validated_data):
-        requested_user = self.context.get('request').staff
+        requested = self.context.get('request', None)
         pin_code = validated_data.pop('pin_code', None)
-        log.debug("call services.validate_deactivation")
-        services.validate_deactivation(instance, requested_user, validated_data)
-        services.validate_role_update(instance, requested_user, validated_data)
+        log.debug("validate_update begin")
+        services.validate_staff_update(instance, requested, validated_data)
 
         return services.update_staff(instance, validated_data, pin_code)
 
@@ -60,10 +59,15 @@ class PackSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
     def create(self, validated_data):
-        pass
+        request = self.context['request']
+        return services.create_packs(validated_data, request)
 
     def update(self, instance, validated_data):
         pass
+
+    def delete(self, instance):
+        request = self.context['request']
+        return services.delete_pack_and_reorder(instance, request)
         
 
 class HistoricalBatchSerializer(serializers.ModelSerializer):
@@ -127,7 +131,8 @@ class PatientBatchSerializer(serializers.ModelSerializer):
         return services.create_patient(validated_data, request)
     
     def update(self, instance, validated_data):
-        return services.update_patient(instance, validated_data)
+        request = self.context['request']
+        return services.update_patient(instance, validated_data, request)
 
 
 class BatchAttachmentSerializer(serializers.ModelSerializer):
