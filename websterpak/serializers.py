@@ -69,10 +69,11 @@ class PackSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         request = self.context['request']
-        return services.create_packs(validated_data, request)
+        return services.create_pack(validated_data, request)
 
     def update(self, instance, validated_data):
-        pass
+        request = self.context['request']
+        return services.create_pack(instance, validated_data, request)
 
     def delete(self, instance):
         request = self.context['request']
@@ -148,7 +149,11 @@ class BatchAttachmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = BatchAttachment
-        fields = '__all__'
+        fields = [
+            'id', 'batch', 'note', 'image_base64', 'image', 
+            'is_pii_passed', 'uploaded_by', 'created_at'
+        ]
+        read_only_fields = ['id', 'is_pii_passed', 'uploaded_by', 'created_at']
 
     def create(self, validated_data):
         pass

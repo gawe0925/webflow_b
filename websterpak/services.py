@@ -316,7 +316,7 @@ def update_patient_batch(instance, validated_data, request):
         raise
 
 # ========================== Create Pack =========================
-def create_packs(validated_data, request):
+def create_pack(validated_data, request):
     log.info(f"create_pack process begin")
     log.debug("create_packs - validate request data/authorization")
     valid_manage_patient_request(request)
@@ -333,6 +333,25 @@ def create_packs(validated_data, request):
     pack = Pack.objects.create(**validated_data)
     log.info(f"create_pack succeed - pack_number: {pack.pack_number}")
     return pack
+
+# ========================== Update Pack =========================
+def update_pack(instance, validated_data, request):
+    log.debug("update_pack - validate request data/authorization")
+    valid_manage_patient_request(request)
+    log.debug("update_pack - request has been validated")
+
+    try:
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        instance.save()
+
+        log.info(f"update_pack succeed - pack_id: {instance.id}")
+        return instance
+
+    except Exception as e:
+        log.error(f"update_pack failed - pack_id: {instance.id}: {e}", exc_info=True)
+        raise
 
 # ========================== Delete Pack =========================
 def delete_pack_and_reorder(instance, request):
