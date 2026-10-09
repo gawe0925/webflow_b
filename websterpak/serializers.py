@@ -146,6 +146,7 @@ class PatientBatchSerializer(serializers.ModelSerializer):
 
 
 class BatchAttachmentSerializer(serializers.ModelSerializer):
+    batch = serializers.PrimaryKeyRelatedField(queryset=PatientBatch.objects.all())
 
     class Meta:
         model = BatchAttachment
@@ -156,7 +157,4 @@ class BatchAttachmentSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'is_pii_passed', 'uploaded_by', 'created_at']
 
     def create(self, validated_data):
-        pass
-
-    def update(self, instance, validated_data):
-        pass
+        return services.create_batch_attachment(validated_data, self.context['request'])
