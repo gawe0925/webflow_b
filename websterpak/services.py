@@ -140,23 +140,23 @@ def create_staff(validated_data, request):
 
 # ========================== Update Staff =========================
 def validate_staff_update(instance, request, validated_data):
-    _, user = valid_manage_staff_request(request)
-    log.debug(f"validate_deactivation start - instance: {instance}, user: {user}")
-    if not user:
-        raise serializers.ValidationError({"user": "Unauthorized"})
+    _, staff = valid_manage_staff_request(request)
+    log.debug(f"validate_deactivation start - instance: {instance}, staff: {staff}")
+    if not staff:
+        raise serializers.ValidationError({"staff": "Unauthorized"})
 
     if validated_data.get('is_active', True) is False:
         if instance.is_admin:
-            log.error(f"{user} is attempted to deactivate admin accounts")
+            log.error(f"{staff} is attempted to deactivate admin accounts")
             raise serializers.ValidationError({"is_active": "Cannot deactivate admin accounts"})
 
-        if instance == user:
-            log.error(f"{user} - Cannot deactivate yourself")
+        if instance == staff:
+            log.error(f"{staff} - Cannot deactivate yourself")
             raise serializers.ValidationError({"is_active": "Cannot deactivate yourself"})
 
     log.debug("validate_deactivation finished")
 
-    log.debug(f"validate_role_update start - instance: {instance}, user: {user}")
+    log.debug(f"validate_role_update start - instance: {instance}, staff: {staff}")
     new_role = validated_data.get('role', None)
 
     if new_role is not None:
@@ -164,7 +164,7 @@ def validate_staff_update(instance, request, validated_data):
             log.error("Cannot update admin role")
             raise serializers.ValidationError({"role": "Cannot update admin role"})
 
-        if instance == user and not user.is_admin:
+        if instance == staff and not staff.is_admin:
             log.error("Managers cannot change their own role")
             raise serializers.ValidationError({"role": "Managers cannot change their own role"})
 
@@ -263,6 +263,7 @@ def create_patient_batch(validated_data, request):
         raise serializers.ValidationError({"batch": "the batch is existed"})
 
     new_week_supply = validated_data.get('week_supply', None)
+    validated_data['last_modified_by'] = staff
     
     try:
         log.debug("creating patient_batch")
@@ -299,8 +300,10 @@ def create_patient_batch(validated_data, request):
 def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance: {instance.patient_code}")
     log.debug("update_patient_batch - validate request data/authorization")
-    valid_manage_patient_request(request)
+    _, staff = valid_manage_patient_request(request)
     log.debug("update_patient_batch - request has been validated")
+
+    validated_data['last_modified_by'] = staff
 
     try:
         for attr, value in validated_data.items():
