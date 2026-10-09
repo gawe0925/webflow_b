@@ -14,6 +14,14 @@ class PharmacySerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['id', 'is_superuser']
 
+    def create(self, validated_data):
+        request = self.context['request']
+        return services.create_pharmacy(validated_data, request)
+    
+    def update(self, instance, validated_data):
+        request = self.context['request']
+        return services.update_pharmacy(instance, validated_data, request)
+
 
 class StaffSerializer(serializers.ModelSerializer):
     pharmacy = serializers.ReadOnlyField(source='pharmacy.username')

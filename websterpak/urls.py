@@ -4,6 +4,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
 router = DefaultRouter(trailing_slash=False)
+router.register(r'pharmacy', PharmacyVIewSet, basename='pharmacy')
 router.register(r'staff', StaffVIewSet, basename='staff')
 router.register(r'patients', PatientVIewSet, basename='patient')
 router.register(r'batches', PatientBatchVIewSet, basename='batches')

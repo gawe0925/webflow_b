@@ -51,6 +51,57 @@ def valid_manage_patient_request(request):
     return (pharmacy, user)
 
 # ========================== Create Staff =========================
+def create_pharmacy(validated_data, request):
+    if not request.user.is_staff:
+        log.error(f"P{request.user} attempted to create a pharmacy without staff permission")
+        raise serializers.ValidationError({"authorization_error": "Unauthorized"})
+    
+    try:
+        password = validated_data.pop('password', None)
+        new_pharmacy = Pharmacy(**validated_data)
+        
+        if password:
+            new_pharmacy.set_password(password)
+        new_pharmacy.save()
+
+        return new_pharmacy
+
+    except IntegrityError as e:
+        log.error(f"Failed to create pharmacy due to integrity error: {str(e)}")
+        raise serializers.ValidationError({"detail": "Database integrity error or duplicate field value."})
+
+    except Exception as e:
+        log.exception(f"Unexpected error during create a pharmacy: {str(e)}")
+        raise e
+
+# ========================== Update Staff =========================
+def update_pharmacy(instance, validated_data, request):
+    if not request.user.is_staff:
+        log.error(f"User {request.user} attempted to update pharmacy without staff permission")
+        raise serializers.ValidationError({"authorization_error": "Unauthorized"})
+    
+    new_password = validated_data.pop('password', None)
+
+    try:
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        if new_password:
+            instance.set_password(new_password)
+
+        instance.save()
+        return instance
+
+    except IntegrityError as e:
+        # 精準捕捉資料庫限制錯誤（例如：Email 重複或 UNIQUE 規範衝突）
+        log.error(f"Pharmacy update failed due to integrity error: {str(e)}")
+        raise serializers.ValidationError({"detail": "Database integrity error or duplicate field value."})
+
+    except Exception as e:
+        # 捕捉未預期的例外，記錄 Log 後重新拋出，絕不 silently pass！
+        log.exception(f"Unexpected error during pharmacy update: {str(e)}")
+        raise e
+
+# ========================== Create Staff =========================
 def create_staff(validated_data, request):
     log.info(f"create_staff process begin")
     pharmacy, _ = valid_manage_staff_request(request)
@@ -96,7 +147,7 @@ def validate_staff_update(instance, request, validated_data):
 
     if validated_data.get('is_active', True) is False:
         if instance.is_admin:
-            log.error(f"{user} is attempt to deactivate admin accounts")
+            log.error(f"{user} is attempted to deactivate admin accounts")
             raise serializers.ValidationError({"is_active": "Cannot deactivate admin accounts"})
 
         if instance == user:
