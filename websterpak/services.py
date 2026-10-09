@@ -9,7 +9,11 @@ from django.db.models import F
 log = logging.getLogger(__name__)
 
 CAN_VIEW_ROLE = {'Admin', 'Pharmacist', 'Manager', 'Dispenser'}
-PATIENT_MANAGE_ROLE = {"ADMIN", "MANAGER", "PHARMACIST"}
+PATIENT_MANAGE_ROLE = {
+    Staff.Role.ADMIN,
+    Staff.Role.MANAGER,
+    Staff.Role.PHARMACIST,
+}
 
 def valid_manage_staff_request(request):
     pharmacy = request.pharmacy
@@ -29,6 +33,9 @@ def valid_manage_patient_request(request):
     pharmacy = request.pharmacy
     user = request.staff
 
+    if pharmacy.is_superuser:
+        return (pharmacy, user)
+
     if not pharmacy.has_authorized:
         log.debug("Pharmacy license unauthorized")
         raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
@@ -36,7 +43,7 @@ def valid_manage_patient_request(request):
     if not (user and user.role in PATIENT_MANAGE_ROLE):
         log.debug("requested_user unauthorized")
         raise serializers.ValidationError({"requested_user": "Unauthorized"})
-    
+
     return (pharmacy, user)
 
 # ========================== Create Staff =========================
@@ -183,7 +190,11 @@ def create_patient(validated_data, request):
         raise
 
 # ========================== Update Patient =========================
-def update_patient(instance, validated_data):
+def update_patient(instance, validated_data, request):
+    log.debug("update_patient - validate request data/authorization")
+    valid_manage_patient_request(request)
+    log.debug("update_patient - request has been validated")
+    
     validated_data.pop('patient_code')
 
     log.debug(f"update_patient start - instance: {instance.patient_code}")
@@ -203,28 +214,21 @@ def update_patient(instance, validated_data):
 # ========================== Create PatientBatch =========================
 def create_patient_batch(validated_data, request):
     log.info(f"create_patient_batch process begin")
-    pharmacy, _ = valid_manage_patient_request(request)
+    log.debug("create_patient_batch - validate request data/authorization")
+    _, staff = valid_manage_patient_request(request)
+    log.debug("create_patient_batch - request has been validated")
 
-    new_week_supply = validated_data.get('week_supply', None)
-    new_start_date = validated_data.get('start_date', None)
-    patient_id = validated_data.get('patient', None)
-    patient = Patient.objects.filter(pharmacy=pharmacy, patient=patient_id)
-    if not new_week_supply:
-        log.debug("week_supply is required")
-        raise serializers.ValidationError({"week_supply": "week_supply is required"})
-    elif not new_start_date:
-        log.debug("start_date is required")
-        raise serializers.ValidationError({"start_date": "start_date is required"})
-    
-    if not (patient_id or patient.exists()):
-        log.debug("patient not existed")
-        raise serializers.ValidationError({"patient": "patient not existed"})
-    
-    validated_data['week_supply'] = int(new_week_supply)
-    validated_data['patient'] = patient
+    if PatientBatch.objects.filter(**validated_data).exists():
+        log.debug("batch existed")
+        raise serializers.ValidationError({"batch": "the batch is existed"})
+
+    new_week_supply = validated_data.pop('week_supply')
     
     try:
         new_batch = PatientBatch(**validated_data)
+        # assign staff to be history's user
+        new_batch._history_user = staff
+
         new_batch.save()
 
         num = 1
@@ -234,9 +238,8 @@ def create_patient_batch(validated_data, request):
                 Pack(batch=new_batch, pack_number=num)
             )
             num += 1
-        print('??? ==========')
-        a = Pack.objects.bulk_create(pack_list)
-        print(a, 'ok ========')
+
+        Pack.objects.bulk_create(pack_list)
 
         return new_batch
     except IntegrityError as e:
@@ -253,8 +256,9 @@ def create_patient_batch(validated_data, request):
 # ========================== Update PatientBatch =========================
 def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance: {instance.patient_code}")
-
+    log.debug("update_patient_batch - validate request data/authorization")
     valid_manage_patient_request(request)
+    log.debug("update_patient_batch - request has been validated")
 
     try:
         for attr, value in validated_data.items():
@@ -274,19 +278,12 @@ def create_packs(validated_data, request):
     log.info(f"create_pack process begin")
     batch = validated_data.pop('batch', None)
     barcode = validated_data.pop('barcode', None)
-    pharmacy = request.pharmacy
-    user = request.staff
+    log.debug("create_packs - validate request data/authorization")
+    valid_manage_patient_request(request)
+    log.debug("create_packs - request has been validated")
     
     if not batch:
         raise serializers.ValidationError({"batch": "batch is required"})
-    
-    if not pharmacy.has_authorized:
-        log.debug("Pharmacy license unauthorized")
-        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
-    
-    if not (user and user.role in PATIENT_MANAGE_ROLE):
-        log.debug("requested_user unauthorized")
-        raise serializers.ValidationError({"requested_user": "Unauthorized"})
     
     max_num = Pack.objects.filter(batch=batch).aggregate(
         Max('pack_number'))['pack_number__max'] or 0
@@ -303,16 +300,9 @@ def create_packs(validated_data, request):
 
 # ========================== Delete Pack =========================
 def delete_pack_and_reorder(instance, request):
-    pharmacy = request.pharmacy
-    user = request.staff
-
-    if not pharmacy.has_authorized:
-        log.debug("Pharmacy license unauthorized")
-        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
-    
-    if not (user and user.role in PATIENT_MANAGE_ROLE):
-        log.debug("requested_user unauthorized")
-        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+    log.debug("delete_pack_and_reorder - validate request data/authorization")
+    valid_manage_patient_request(request)
+    log.debug("delete_pack_and_reorder - request has been validated")
 
     batch = instance.batch
     delete_number = instance.pack_number
