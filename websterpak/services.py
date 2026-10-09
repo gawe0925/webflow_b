@@ -1,18 +1,28 @@
 import logging
+from django.conf import settings
 from rest_framework import serializers
 from .models import *
 from django.db import IntegrityError
 from django.db.models import Max
 from django.db import transaction
 from django.db.models import F
+from utils.crypto import decrypt_cryptojs_aes
 
 log = logging.getLogger(__name__)
 
+# ========================== Validate process =========================
 CAN_VIEW_ROLE = {'Admin', 'Pharmacist', 'Manager', 'Dispenser'}
 PATIENT_MANAGE_ROLE = {
     Staff.Role.ADMIN,
     Staff.Role.MANAGER,
     Staff.Role.PHARMACIST,
+}
+CAN_UPLOAD_IMG = {Staff.Role.ADMIN}
+CAN_UPLOAD_BASE64_IMG = {
+    Staff.Role.ADMIN,
+    Staff.Role.MANAGER,
+    Staff.Role.PHARMACIST,
+    Staff.Role.DISPENSER
 }
 
 def valid_manage_staff_request(request):
@@ -36,7 +46,7 @@ def valid_manage_patient_request(request):
     pharmacy = request.pharmacy
     user = request.staff
 
-    if pharmacy.is_superuser:
+    if pharmacy.is_staff:
         return (pharmacy, user)
 
     if not pharmacy.has_authorized:
@@ -49,6 +59,7 @@ def valid_manage_patient_request(request):
 
     log.debug("valid_manage_patient_request end")
     return (pharmacy, user)
+# ========================== Validate process =========================
 
 # ========================== Create Staff =========================
 def create_pharmacy(validated_data, request):
@@ -385,3 +396,59 @@ def recent_histories(obj):
         return []
     log.debug("return 3 histories")
     return all_histories[1:4]
+
+# ========================== Create Batch Attachment =========================
+def create_batch_attachment(validated_data, request):
+    # 1. 驗證權限並取得 staff 實體
+    pharmacy, staff = valid_manage_patient_request(request)
+
+    # 2. 🌟 雙空檢查 (原本在 Serializer 的邏輯搬來這裡)
+    has_image = validated_data.get('image') is not None
+    has_base64 = bool(validated_data.get('image_base64'))
+
+    if not has_image and not has_base64:
+        raise serializers.ValidationError({
+            "image_base64": "Either 'image' or 'image_base64' must be provided."
+        })
+
+    # 3. 🌟 角色權限檢查 A：實體檔案上傳 (IMG)
+    if has_image and staff.role not in CAN_UPLOAD_IMG:
+        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for direct image upload")
+        raise serializers.ValidationError({
+            "image": "Direct image upload is restricted to administrators. Please use encrypted image_base64."
+        })
+
+    # 4. 🌟 角色權限檢查 B：加密字串上傳 (BASE64)
+    if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
+        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for base64 upload")
+        raise serializers.ValidationError({
+            "image_base64": "Your role is not authorized to upload encrypted attachments."
+        })
+
+    # 5. 多租戶隔離檢查 (確保 Batch 屬於當前藥局)
+    batch = validated_data.pop('batch')
+    if batch.patient.pharmacy != pharmacy:
+        raise serializers.ValidationError({"batch": "Unauthorized batch access"})
+
+    # 6. 後端解密與 AI 檢測準備
+    image_base64 = validated_data.get('image_base64')
+    if image_base64:
+        try:
+            decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
+            # TODO: 可在此將 decrypted_raw 送去 ai_agent 做 PII 檢測
+        except Exception as e:
+            log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
+            raise serializers.ValidationError({"image_base64": "Invalid or corrupted encrypted payload."})
+
+    # 7. 建立物件並綁定上傳者與 history_user
+    attachment = BatchAttachment(
+        batch=batch,
+        uploaded_by=staff,
+        **validated_data
+    )
+    
+    if hasattr(attachment, '_history_user'):
+        attachment._history_user = staff
+
+    attachment.save()
+    return attachment
