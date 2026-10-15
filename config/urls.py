@@ -25,7 +25,7 @@ from rest_framework_simplejwt.views import (
 urlpatterns = [
     path('admin/', admin.site.urls),
 
-    path('api/ai/', include('ai_engine.urls')),
+    path('', include('ai_engine.urls')),
 
     path('', include('websterpak.urls')),
 

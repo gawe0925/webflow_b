@@ -3,7 +3,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from google.genai.errors import APIError
-from .services import GeminiService
+from .services import HybridAIService
 
 class AskAIView(APIView):
     """
@@ -24,7 +24,7 @@ class AskAIView(APIView):
                 )
             
             # Execute AI Service logic
-            ai_service = GeminiService()
+            ai_service = HybridAIService(request=request)
             answer = ai_service.ask_ai_with_tools(prompt)
             
             return Response({
