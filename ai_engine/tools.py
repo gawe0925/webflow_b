@@ -1,7 +1,10 @@
-from django.db.models import F, Q
+from django.db.models import Q
 from websterpak.models import Staff
-from datetime import date, timedelta, datetime
+from datetime import date, datetime
 from websterpak.models import PatientBatch, Patient
+# Pydantic
+from pydantic import BaseModel, Field
+from typing import Optional
 
 today = date.today()
 STATUS_CHOICE_MAP = {label.lower(): value for value, label in PatientBatch.Status.choices}
@@ -11,6 +14,104 @@ CAN_VIEW_ROLE = {
     Staff.Role.MANAGER,
     Staff.Role.DISPENSER
 }
+
+
+# ======================= Pydantic Validate =======================
+# 1. Validation schema for searching pharmacy patient batches (Webster-pak)
+class SearchWebsterPaksArgs(BaseModel):
+    status_name: Optional[str] = Field(
+        None, 
+        description="The target status name of the batch. Case-insensitive. Valid options include: TODO, ON_HOLD, PACKING_IN_PROGRESS, PENDING_PHARMACIST_CHECK, REJECTED, READY_FOR_DOCUMENTS, READY_FOR_COLLECTION, COLLECTED. Map user colloquial status terms to these exact standard names."
+    )
+    input_patient_code: Optional[str] = Field(
+        None, 
+        description="Specific patient code, e.g., 'B14' or 'A19', extracted from user queries to precisely filter batches for that specific patient."
+    )
+    week_supply: Optional[int] = Field(
+        None, 
+        description="Supply period in weeks as an integer. Map natural language expressions like '2週', '雙週', 'two weeks', or 'bi-weekly' strictly to integer 2; '1週' or 'weekly' to 1; '4週' or 'monthly' to 4."
+    )
+    patient_has_pak_fee: Optional[bool] = Field(
+        None, 
+        description="Filter by whether the patient is required to pay a packaging fee. True or False."
+    )
+    patient_is_active: Optional[bool] = Field(
+        None, 
+        description="Filter by whether the patient account is active. True or False."
+    )
+    start_date_after: Optional[str] = Field(
+        None, 
+        description="Lower bound for the batch start date (inclusive), formatted strictly as YYYY-MM-DD."
+    )
+    start_date_before: Optional[str] = Field(
+        None, 
+        description="Upper bound for the batch start date (inclusive), formatted strictly as YYYY-MM-DD."
+    )
+    target_status: Optional[str] = Field(
+        None, 
+        description="Target status name used for advanced overdue or specific status calculation."
+    )
+    exclude_status: Optional[str] = Field(
+        None, 
+        description="Batch status name to exclude from the results."
+    )
+    is_overdue: Optional[bool] = Field(
+        None, 
+        description="If set to True, filters for overdue batches where the start date is earlier than today and status is not collected."
+    )
+    # Ensure that additional properties are forbidden when converted to JSON Schema
+    model_config = {
+        "extra": "forbid"
+    }
+
+
+# 2. Validation schema for searching patient profiles
+class SearchPatientsArgs(BaseModel):
+    keyword: Optional[str] = Field(
+        None, 
+        description="Patient code keyword for searching, e.g., 'B14' or 'A19'."
+    )
+    has_pak_fee: Optional[bool] = Field(
+        None, 
+        description="Filter patients by whether they have a package fee enabled. True or False."
+    )
+    is_active: Optional[bool] = Field(
+        None, 
+        description="Filter patients by active status. True or False."
+    )
+    # Ensure that additional properties are forbidden when converted to JSON Schema
+    model_config = {
+        "extra": "forbid"
+    }
+
+
+# 3. Validation schema for searching individual packs
+class SearchPacksArgs(BaseModel):
+    batch_id: Optional[int] = Field(
+        None, 
+        description="The associated database ID of the patient batch."
+    )
+    pack_number: Optional[int] = Field(
+        None, 
+        description="The sequence number of the pack within the batch (e.g., 1, 2, 3...)."
+    )
+    barcode: Optional[str] = Field(
+        None, 
+        description="The unique physical barcode string printed on the pack label."
+    )
+    is_packed: Optional[bool] = Field(
+        None, 
+        description="Filter by whether the pack has been marked as packed. True or False."
+    )
+    patient_code: Optional[str] = Field(
+        None, 
+        description="Patient code to track packs belonging to a specific patient."
+    )
+    # Ensure that additional properties are forbidden when converted to JSON Schema
+    model_config = {
+        "extra": "forbid"
+    }
+# ======================= Pydantic Validate =======================
 
 def _calculate_batch_overdue_status(
         queryset, today, 

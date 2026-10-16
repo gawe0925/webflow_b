@@ -9,7 +9,51 @@ from google.genai.errors import APIError
 from .tools import *
 from .prompts import SYSTEM_PROMPT
 
+from pydantic import ValidationError
+
 log = logging.getLogger(__name__)
+
+TOOL_REGISTRY = {
+    "search_websterpaks": {
+        "func": search_websterpaks,
+        "schema": SearchWebsterPaksArgs,
+        "description": "Search patient batch records. Can filter by status, patient code, week supply, and check if batches are overdue."
+    },
+    "search_patients": {
+        "func": search_patients,
+        "schema": SearchPatientsArgs,
+        "description": "Search for patient master records in the database based on keyword, pak fee status, or active status."
+    },
+    "search_packs": {
+        "func": search_packs,
+        "schema": SearchPacksArgs,
+        "description": "Search for individual packs within batches using pack number, barcode, or patient code."
+    }
+}
+
+def get_groq_tools_definition():
+    """
+    Dynamically generates the tools schema list for LLM from the TOOL_REGISTRY.
+    No more manual JSON maintenance!
+    """
+    tools = []
+    for tool_name, config in TOOL_REGISTRY.items():
+        pydantic_schema = config["schema"].model_json_schema()
+
+        if "properties" in pydantic_schema:
+            pydantic_schema["required"] = list(pydantic_schema["properties"].keys())
+        
+        tool_def = {
+            "type": "function",
+            "function": {
+                "name": tool_name,
+                "description": config["description"],
+                "strict": True, # Enables the Strict Structured Output mode for this tool
+                "parameters": pydantic_schema
+            }
+        }
+        tools.append(tool_def)
+    return tools
 
 def load_api_keys_dynamically():
     keys = []
@@ -59,83 +103,13 @@ class HybridAIService:
             current_turn += 1
             my_tools = [search_websterpaks]
 
-            groq_tools = [
-                            {
-                            "type": "function",
-                            "function": {
-                                "name": "search_websterpaks",
-                                "description": "Search patient batch records. Can filter by status, patient code, and check if batches are overdue (behind schedule).",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "status_name": {
-                                            "type": ["string", "null"],
-                                            "description": "The status name of the batch."
-                                        },
-                                        "input_patient_code": {
-                                            "type": ["string", "null"],
-                                            "description": "The target patient code."
-                                        },
-                                        "patient_has_pak_fee": {
-                                            "type": ["boolean", "null"],
-                                            "description": "Filter by pak fee."
-                                        },
-                                        "patient_is_active": {
-                                            "type": ["boolean", "null"],
-                                            "description": "Filter by active state."
-                                        },
-                                        "is_overdue": {
-                                            "type": ["boolean", "null"],
-                                            "description": "CRITICAL: Set to true if the user asks for 'behind', 'overdue', 'late', or items that should have been done already."
-                                        },
-                                        "target_status": {
-                                            "type": ["string", "null"],
-                                            "description": "Specific status to target."
-                                        }
-                                    },
-                                    "required": []
-                                }
-                            }
-                        },
-                        {
-                            "type": "function",
-                            "function": {
-                                "name": "search_patients",
-                                "description": "Search for patient master records in the database based on keyword (patient code or name), pak fee status, or active status.",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "keyword": {
-                                            "type": ["string", "null"],  # 允許字串或 null
-                                            "description": "Keyword to match against patient code or name."
-                                        },
-                                        "has_pak_fee": {
-                                            "type": ["boolean", "null"],  # 允許布林或 null
-                                            "description": "Filter by whether the patient has a pak fee."
-                                        },
-                                        "is_active": {
-                                            "type": ["boolean", "null"],  # 允許布林或 null
-                                            "description": "Filter by whether the patient is active."
-                                        }
-                                    },
-                                    "required": []
-                                }
-                            }
-                        }
-                    ]
-
             try:
                 response = self.groq_client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=messages,
-                    tools=groq_tools,     # 工具直接放這裡
+                    tools=get_groq_tools_definition(),     # 工具直接放這裡
                     temperature=0.2     # 溫度直接放這裡
                 )
-
-                TOOL_BOX = {
-                    "search_patients": search_patients,
-                    "search_websterpaks": search_websterpaks,
-                }
 
                 response_message = response.choices[0].message
                 pharmacy = self.request.user
@@ -147,17 +121,31 @@ class HybridAIService:
 
                     for tool_call in response_message.tool_calls:
                         func_name = tool_call.function.name
+
+                        tool_info = TOOL_REGISTRY.get(func_name)
+                        if not tool_info:
+                            tool_result = f"Error: Tool '{func_name}' not registered."
+                            continue
+
+                        target_func = tool_info["func"]
+                        validation_schema = tool_info["schema"]
+
                         try:
-                            func_args = json.loads(tool_call.function.arguments)
+                            raw_dict = json.loads(tool_call.function.arguments)
+
+                            args = validation_schema(**raw_dict)
+
+                            tool_result = target_func(
+                                        pharmacy=pharmacy, 
+                                        staff=staff, 
+                                        **args.model_dump()
+                                    )
+
                         except json.JSONDecodeError:
                             tool_result = "Error: Invalid JSON arguments returned by AI."
 
-                        target_func = TOOL_BOX.get(func_name, 'None')
-
-                        if target_func is None:
-                            tool_result = f"Error: Tool '{func_name}' not found."
-                        else:
-                            tool_result = target_func(pharmacy=pharmacy, staff=staff, **func_args)
+                        except ValidationError as ve:
+                            tool_result = f"Validation Error for {func_name}: {str(ve)}"
 
                         messages.append({
                             "role": "tool",
