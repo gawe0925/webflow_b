@@ -3,13 +3,57 @@ import os
 import json
 import logging
 from google import genai
-from openai import OpenAI
+from openai import OpenAI, APIStatusError
 from google.genai import types
 from google.genai.errors import APIError
 from .tools import *
 from .prompts import SYSTEM_PROMPT
 
+from pydantic import ValidationError
+
 log = logging.getLogger(__name__)
+
+TOOL_REGISTRY = {
+    "search_websterpaks": {
+        "func": search_websterpaks,
+        "schema": SearchWebsterPaksArgs,
+        "description": "Search patient batch records. Can filter by status, patient code, week supply, and check if batches are overdue."
+    },
+    "search_patients": {
+        "func": search_patients,
+        "schema": SearchPatientsArgs,
+        "description": "Search for patient master records in the database based on keyword, pak fee status, or active status."
+    },
+    "search_packs": {
+        "func": search_packs,
+        "schema": SearchPacksArgs,
+        "description": "Search for individual packs within batches using pack number, barcode, or patient code."
+    }
+}
+
+def get_groq_tools_definition():
+    """
+    Dynamically generates the tools schema list for LLM from the TOOL_REGISTRY.
+    No more manual JSON maintenance!
+    """
+    tools = []
+    for tool_name, config in TOOL_REGISTRY.items():
+        pydantic_schema = config["schema"].model_json_schema()
+
+        if "properties" in pydantic_schema:
+            pydantic_schema["required"] = list(pydantic_schema["properties"].keys())
+        
+        tool_def = {
+            "type": "function",
+            "function": {
+                "name": tool_name,
+                "description": config["description"],
+                "strict": True, # Enables the Strict Structured Output mode for this tool
+                "parameters": pydantic_schema
+            }
+        }
+        tools.append(tool_def)
+    return tools
 
 def load_api_keys_dynamically():
     keys = []
@@ -59,83 +103,13 @@ class HybridAIService:
             current_turn += 1
             my_tools = [search_websterpaks]
 
-            groq_tools = [
-                            {
-                            "type": "function",
-                            "function": {
-                                "name": "search_websterpaks",
-                                "description": "Search patient batch records. Can filter by status, patient code, and check if batches are overdue (behind schedule).",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "status_name": {
-                                            "type": ["string", "null"],
-                                            "description": "The status name of the batch."
-                                        },
-                                        "input_patient_code": {
-                                            "type": ["string", "null"],
-                                            "description": "The target patient code."
-                                        },
-                                        "patient_has_pak_fee": {
-                                            "type": ["boolean", "null"],
-                                            "description": "Filter by pak fee."
-                                        },
-                                        "patient_is_active": {
-                                            "type": ["boolean", "null"],
-                                            "description": "Filter by active state."
-                                        },
-                                        "is_overdue": {
-                                            "type": ["boolean", "null"],
-                                            "description": "CRITICAL: Set to true if the user asks for 'behind', 'overdue', 'late', or items that should have been done already."
-                                        },
-                                        "target_status": {
-                                            "type": ["string", "null"],
-                                            "description": "Specific status to target."
-                                        }
-                                    },
-                                    "required": []
-                                }
-                            }
-                        },
-                        {
-                            "type": "function",
-                            "function": {
-                                "name": "search_patients",
-                                "description": "Search for patient master records in the database based on keyword (patient code or name), pak fee status, or active status.",
-                                "parameters": {
-                                    "type": "object",
-                                    "properties": {
-                                        "keyword": {
-                                            "type": ["string", "null"],  # 允許字串或 null
-                                            "description": "Keyword to match against patient code or name."
-                                        },
-                                        "has_pak_fee": {
-                                            "type": ["boolean", "null"],  # 允許布林或 null
-                                            "description": "Filter by whether the patient has a pak fee."
-                                        },
-                                        "is_active": {
-                                            "type": ["boolean", "null"],  # 允許布林或 null
-                                            "description": "Filter by whether the patient is active."
-                                        }
-                                    },
-                                    "required": []
-                                }
-                            }
-                        }
-                    ]
-
             try:
                 response = self.groq_client.chat.completions.create(
                     model="openai/gpt-oss-120b",
                     messages=messages,
-                    tools=groq_tools,     # 工具直接放這裡
+                    tools=get_groq_tools_definition(),     # 工具直接放這裡
                     temperature=0.2     # 溫度直接放這裡
                 )
-
-                TOOL_BOX = {
-                    "search_patients": search_patients,
-                    "search_websterpaks": search_websterpaks,
-                }
 
                 response_message = response.choices[0].message
                 pharmacy = self.request.user
@@ -147,17 +121,31 @@ class HybridAIService:
 
                     for tool_call in response_message.tool_calls:
                         func_name = tool_call.function.name
+
+                        tool_info = TOOL_REGISTRY.get(func_name)
+                        if not tool_info:
+                            tool_result = f"Error: Tool '{func_name}' not registered."
+                            continue
+
+                        target_func = tool_info["func"]
+                        validation_schema = tool_info["schema"]
+
                         try:
-                            func_args = json.loads(tool_call.function.arguments)
+                            raw_dict = json.loads(tool_call.function.arguments)
+
+                            args = validation_schema(**raw_dict)
+
+                            tool_result = target_func(
+                                        pharmacy=pharmacy, 
+                                        staff=staff, 
+                                        **args.model_dump()
+                                    )
+
                         except json.JSONDecodeError:
                             tool_result = "Error: Invalid JSON arguments returned by AI."
 
-                        target_func = TOOL_BOX.get(func_name, 'None')
-
-                        if target_func is None:
-                            tool_result = f"Error: Tool '{func_name}' not found."
-                        else:
-                            tool_result = target_func(pharmacy=pharmacy, staff=staff, **func_args)
+                        except ValidationError as ve:
+                            tool_result = f"Validation Error for {func_name}: {str(ve)}"
 
                         messages.append({
                             "role": "tool",
@@ -172,43 +160,48 @@ class HybridAIService:
                     messages.append({"role": "assistant", "content": response_message.content})
                     return response_message.content
 
+            except APIStatusError as e:
+                # 專門捕捉來自 Groq / OpenAI 的 HTTP 狀態碼錯誤 (如 429, 400, 401, 500 等)
+                print(f"Groq API error (Status {e.status_code}): {e.message}, switching to Gemini backup pool...")
+                break  # 離開 Groq 的 while 迴圈，準備進入 Gemini 備援池
+
             except Exception as e:
-                # 判斷是不是 Groq 的 429 或者是其他錯誤
-                # 如果是的話，我們印出 log，準備進入備援階段
-                print(f"Groq failed or hit 429: {e}, switching to Gemini backup pool...")
+                # 捕捉其他非 HTTP 的奇奇怪怪錯誤 (例如網路斷線、程式內部寫錯等)
+                print(f"Groq unexpected error: {e}, switching to Gemini backup pool...")
+                break
                 
 
-            # --- 第二階段：Groq 失敗後，啟動 Gemini 多金鑰輪替備援 ---
-            # 拿到你剛才寫的動態 Gemini key list
-            # gemini_keys = load_api_keys_dynamically()
-            
-            # if not gemini_keys:
-            #     return "AI service is currently unavailable (Groq limit reached and no Gemini backup keys)."
+        # --- 第二階段：Groq 失敗後，啟動 Gemini 多金鑰輪替備援 ---
+        # 拿到你剛才寫的動態 Gemini key list
+        gemini_keys = load_api_keys_dynamically()
+        
+        if not gemini_keys:
+            return "AI service is currently unavailable (Groq limit reached and no Gemini backup keys)."
 
-            # # 用 for 迴圈逐一把 Gemini 的 Key 拿出來試
-            # for index, api_key in enumerate(gemini_keys):
-            #     try:
-            #         # 1. 用當下的 api_key 初始化 Gemini Client
-            #         client = genai.Client(api_key=api_key)
-                    
-            #         # 2. 執行你原本寫好的 Gemini 邏輯 (包含 types.GenerateContentConfig 與 tool_calls)
-            #         # ... (放你原本寫的那一大串 Gemini 程式碼) ...
-            #         # 如果成功了就直接 return 結果！
-                    
-            #     except APIError as gemini_e:
-            #         # 檢查 Gemini 是不是也拿到 429
-            #         if getattr(gemini_e, 'code', None) == 429 or "429" in str(gemini_e):
-            #             print(f"Gemini Key index {index} also hit 429, trying next key...")
-            #             continue  # 換下一把 Key 繼續迴圈
-            #         else:
-            #             # 其他非 429 的 Gemini 錯誤
-            #             print(f"Gemini error with key {index}: {gemini_e}")
-            #             continue
-            #     except Exception as ex:
-            #         print(f"Unexpected Gemini error: {ex}")
-            #         continue
+        # 用 for 迴圈逐一把 Gemini 的 Key 拿出來試
+        for index, api_key in enumerate(gemini_keys):
+            try:
+                # 1. 用當下的 api_key 初始化 Gemini Client
+                client = genai.Client(api_key=api_key)
+                
+                # 2. 執行你原本寫好的 Gemini 邏輯 (包含 types.GenerateContentConfig 與 tool_calls)
+                # ... (放你原本寫的那一大串 Gemini 程式碼) ...
+                # 如果成功了就直接 return 結果！
+                
+            except APIError as gemini_e:
+                # 檢查 Gemini 是不是也拿到 429
+                if getattr(gemini_e, 'code', None) == 429 or "429" in str(gemini_e):
+                    print(f"Gemini Key index {index} also hit 429, trying next key...")
+                    continue  # 換下一把 Key 繼續迴圈
+                else:
+                    # 其他非 429 的 Gemini 錯誤
+                    print(f"Gemini error with key {index}: {gemini_e}")
+                    continue
+            except Exception as ex:
+                print(f"Unexpected Gemini error: {ex}")
+                continue
 
-            # --- 第三階段：如果 Groq 爆了，且 Gemini 所有 Key 也都輪完一輪還是失敗 ---
+        # --- 第三階段：如果 Groq 爆了，且 Gemini 所有 Key 也都輪完一輪還是失敗 ---
 
         return messages
 
