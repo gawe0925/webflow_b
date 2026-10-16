@@ -3,7 +3,7 @@ import os
 import json
 import logging
 from google import genai
-from openai import OpenAI
+from openai import OpenAI, APIStatusError
 from google.genai import types
 from google.genai.errors import APIError
 from .tools import *
@@ -160,43 +160,48 @@ class HybridAIService:
                     messages.append({"role": "assistant", "content": response_message.content})
                     return response_message.content
 
+            except APIStatusError as e:
+                # 專門捕捉來自 Groq / OpenAI 的 HTTP 狀態碼錯誤 (如 429, 400, 401, 500 等)
+                print(f"Groq API error (Status {e.status_code}): {e.message}, switching to Gemini backup pool...")
+                break  # 離開 Groq 的 while 迴圈，準備進入 Gemini 備援池
+
             except Exception as e:
-                # 判斷是不是 Groq 的 429 或者是其他錯誤
-                # 如果是的話，我們印出 log，準備進入備援階段
-                print(f"Groq failed or hit 429: {e}, switching to Gemini backup pool...")
+                # 捕捉其他非 HTTP 的奇奇怪怪錯誤 (例如網路斷線、程式內部寫錯等)
+                print(f"Groq unexpected error: {e}, switching to Gemini backup pool...")
+                break
                 
 
-            # --- 第二階段：Groq 失敗後，啟動 Gemini 多金鑰輪替備援 ---
-            # 拿到你剛才寫的動態 Gemini key list
-            # gemini_keys = load_api_keys_dynamically()
-            
-            # if not gemini_keys:
-            #     return "AI service is currently unavailable (Groq limit reached and no Gemini backup keys)."
+        # --- 第二階段：Groq 失敗後，啟動 Gemini 多金鑰輪替備援 ---
+        # 拿到你剛才寫的動態 Gemini key list
+        gemini_keys = load_api_keys_dynamically()
+        
+        if not gemini_keys:
+            return "AI service is currently unavailable (Groq limit reached and no Gemini backup keys)."
 
-            # # 用 for 迴圈逐一把 Gemini 的 Key 拿出來試
-            # for index, api_key in enumerate(gemini_keys):
-            #     try:
-            #         # 1. 用當下的 api_key 初始化 Gemini Client
-            #         client = genai.Client(api_key=api_key)
-                    
-            #         # 2. 執行你原本寫好的 Gemini 邏輯 (包含 types.GenerateContentConfig 與 tool_calls)
-            #         # ... (放你原本寫的那一大串 Gemini 程式碼) ...
-            #         # 如果成功了就直接 return 結果！
-                    
-            #     except APIError as gemini_e:
-            #         # 檢查 Gemini 是不是也拿到 429
-            #         if getattr(gemini_e, 'code', None) == 429 or "429" in str(gemini_e):
-            #             print(f"Gemini Key index {index} also hit 429, trying next key...")
-            #             continue  # 換下一把 Key 繼續迴圈
-            #         else:
-            #             # 其他非 429 的 Gemini 錯誤
-            #             print(f"Gemini error with key {index}: {gemini_e}")
-            #             continue
-            #     except Exception as ex:
-            #         print(f"Unexpected Gemini error: {ex}")
-            #         continue
+        # 用 for 迴圈逐一把 Gemini 的 Key 拿出來試
+        for index, api_key in enumerate(gemini_keys):
+            try:
+                # 1. 用當下的 api_key 初始化 Gemini Client
+                client = genai.Client(api_key=api_key)
+                
+                # 2. 執行你原本寫好的 Gemini 邏輯 (包含 types.GenerateContentConfig 與 tool_calls)
+                # ... (放你原本寫的那一大串 Gemini 程式碼) ...
+                # 如果成功了就直接 return 結果！
+                
+            except APIError as gemini_e:
+                # 檢查 Gemini 是不是也拿到 429
+                if getattr(gemini_e, 'code', None) == 429 or "429" in str(gemini_e):
+                    print(f"Gemini Key index {index} also hit 429, trying next key...")
+                    continue  # 換下一把 Key 繼續迴圈
+                else:
+                    # 其他非 429 的 Gemini 錯誤
+                    print(f"Gemini error with key {index}: {gemini_e}")
+                    continue
+            except Exception as ex:
+                print(f"Unexpected Gemini error: {ex}")
+                continue
 
-            # --- 第三階段：如果 Groq 爆了，且 Gemini 所有 Key 也都輪完一輪還是失敗 ---
+        # --- 第三階段：如果 Groq 爆了，且 Gemini 所有 Key 也都輪完一輪還是失敗 ---
 
         return messages
 
