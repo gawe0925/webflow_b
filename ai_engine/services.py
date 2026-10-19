@@ -8,7 +8,7 @@ from google.genai import types
 from google.genai.errors import APIError
 from .tools import *
 from .prompts import SYSTEM_PROMPT
-
+from langsmith import traceable
 from pydantic import ValidationError
 
 log = logging.getLogger(__name__)
@@ -170,7 +170,8 @@ class HybridAIService:
             api_key=os.getenv("GROQ_API_KEY")
         )
         self.groq_model = "llama-3.3-70b-versatile"
-
+    
+    @traceable(name="webflow_ai_agent")
     def ask_ai_with_tools(self, prompt: str) -> str:
         
         pharmacy = self.request.user
