@@ -7,6 +7,7 @@ from django.db.models import Max
 from django.db import transaction
 from django.db.models import F
 from utils.crypto import decrypt_cryptojs_aes
+from utils.pii_guard import process_secure_attachment_pipeline
 
 log = logging.getLogger(__name__)
 
@@ -435,7 +436,18 @@ def create_batch_attachment(validated_data, request):
     if image_base64:
         try:
             decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
-            # TODO: 可在此將 decrypted_raw 送去 ai_agent 做 PII 檢測
+            check_result = process_secure_attachment_pipeline(request, decrypted_raw)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+                raise serializers.ValidationError({
+                    "image_base64": f"Content failed security inspection: {reason}"
+                })
+            
+        except serializers.ValidationError:
+            raise  # Re-raise DRF validation error directly
+        
         except Exception as e:
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
             raise serializers.ValidationError({"image_base64": "Invalid or corrupted encrypted payload."})

@@ -27,7 +27,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = 'django-insecure-(!w%1z!3@mf8s63wr1j0+m3b1cix0t&t72&z3+yhr!zaj-eq9#'
-ATTACHMENT_ENCRYPTION_KEY = 'g1EcXBGYFbhx-iWbP50>~!??u~B=DwR3oTA?c#1W2_iLY@WN*k,h2BuyVTRZ6*#r'
+ATTACHMENT_ENCRYPTION_KEY = "ba88b74969b3ede66a4575ebe140e697270a0016ba090b32a62cfedc1b32e590"
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
@@ -162,4 +162,13 @@ SIMPLE_JWT = {
     # ... 其他原有的設定
 }
 
+import os
+
+# 確保讀得到這兩個設定
+GOOGLE_API_KEY = os.getenv('GEMINI_API_KEY', '')
+
+# 如果你有把 JSON 憑證放在根目錄，也可以直接指定給 Google SDK 讀取
+CREDENTIALS_PATH = os.path.join(BASE_DIR, 'gcp-credentials.json')
+if os.path.exists(CREDENTIALS_PATH):
+    os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = CREDENTIALS_PATH
 # ========== 測試用 ==========

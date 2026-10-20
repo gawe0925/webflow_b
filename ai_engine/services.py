@@ -258,12 +258,6 @@ class HybridAIService:
 
         if not gemini_keys:
             return "AI service is currently unavailable (Groq limit reached and no Gemini backup keys)."
-        
-        # gemini_tools = []
-        # for func_name, info in TOOL_REGISTRY.items():
-        #     pydantic_schema = info["schema"]
-        #     # Gemini SDK 支援直接使用 Pydantic Model 作為工具定義
-        #     gemini_tools.append(pydantic_schema)
 
         gemini_tools_list = get_gemini_tools_definition()
 
@@ -337,11 +331,6 @@ class HybridAIService:
                             
                     return response.text
 
-
-                    # 2. 執行你原本寫好的 Gemini 邏輯 (包含 types.GenerateContentConfig 與 tool_calls)
-                    # ... (放你原本寫的那一大串 Gemini 程式碼) ...
-                    # 如果成功了就直接 return 結果！
-                    
                 except APIError as gemini_e:
                     # 檢查 Gemini 是不是也拿到 429
                     if getattr(gemini_e, 'code', None) == 429 or "429" in str(gemini_e):
@@ -358,3 +347,72 @@ class HybridAIService:
         # --- 第三階段：如果 Groq 爆了，且 Gemini 所有 Key 也都輪完一輪還是失敗 ---
 
         return "All AI service quotas (Groq & Gemini Pool) have been reached. Please try again later."
+    
+
+    def check_pii_content(self, content_str: str):
+        """
+        Send decrypted content to AI for PII / sensitive content verification.
+        """
+
+        system_prompt = (
+            "You are a strict medical information security and PII auditor for a pharmacy system. "
+            "Your job is to inspect user-submitted content and attachments for privacy violations.\n\n"
+            "### ALLOWED (Safe and Acceptable):\n"
+            "- Internal system identifiers, operational codes, or randomized patient codes (e.g., patient_code: B12, weekly_supply=2, status=collected). "
+            "These are internal references and do NOT reveal real identities on their own.\n"
+            "- General medical terminology, medication names, dosages, and non-identifiable clinical data.\n\n"
+            "### STRICTLY FORBIDDEN (Must be flagged as unsafe): \n"
+            "- Raw, unmasked sensitive personal information: real full names, preferred names/nicknames, phone numbers, home addresses, national ID numbers, and email addresses.\n"
+            "- Contextual clues that can uniquely identify a specific individual (e.g., a long string of digits resembling a phone number, specific unique life events tied to a location, or identifiable descriptions even within a hospital context).\n\n"
+            "Enforce security standards strictly, but allow routine operational data."
+        )
+        
+        prompt = f"Please inspect the following content:\n{content_str}"
+
+        messages = [
+                {
+                    "role": "system", 
+                    "content": (
+                        f"{system_prompt}\n\n"
+                        "You must output your response as a valid JSON object matching this exact schema: "
+                        "{\"is_safe\": boolean, \"reason\": string}."
+                    )
+                },
+                {"role": "user", "content": prompt}
+            ]
+
+        try:
+            response = self.groq_client.chat.completions.create(
+                        model="openai/gpt-oss-120b",
+                        messages=messages,
+                        temperature=0.0,     # 溫度直接放這裡
+                        response_format={"type": "json_object"} # Force Groq to return a valid JSON string
+                    )
+            
+            response_text = response.choices[0].message.content
+
+            raw_dict = json.loads(response_text)
+
+            validation_schema = PIICheckResult
+            result_args = validation_schema(**raw_dict)
+
+            return result_args.model_dump()
+            
+        except json.JSONDecodeError:
+            # Handle JSON parsing errors if AI somehow returns malformed text
+            return {
+                "is_safe": False, 
+                "reason": "Error: Invalid JSON format returned by Groq."
+            }
+        except ValidationError as ve:
+            # Handle Pydantic validation errors if keys/types don't match the schema
+            return {
+                "is_safe": False, 
+                "reason": f"Validation Error: {str(ve)}"
+            }
+        except Exception as e:
+            # Handle other unexpected errors
+            return {
+                "is_safe": False, 
+                "reason": f"Groq PII check failed: {str(e)}"
+            }
