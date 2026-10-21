@@ -2,6 +2,11 @@ from rest_framework.viewsets import ModelViewSet
 from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
+from rest_framework import status
+from rest_framework.response import Response
+from .tasks import async_create_attachment_task
+from .services import valid_upload_request
+
 from .models import *
 from .serializers import *
 
@@ -41,3 +46,25 @@ class BatchAttachmentVIewSet(ModelViewSet):
     queryset = BatchAttachment.objects.all()
     serializer_class = BatchAttachmentSerializer
     permission_classes = [IsAuthenticated]
+
+    def create(self, request, *args, **kwargs):
+        # 1. 透過 Serializer 做基礎的欄位格式驗證 (確保資料結構沒壞)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        pharmacy_id, staff_id = valid_upload_request(request, serializer.validated_data)
+        
+        # 3. 🔑 關鍵：不寫 DB！直接把資料包裝好丟給 Celery 背景排隊
+        # 這裡把 request.data 轉成 dict 傳進去 (若是檔案上傳需要另外暫存路徑或處理)
+        task = async_create_attachment_task.delay(
+            validated_data=serializer.validated_data,
+            pharmacy_id=pharmacy_id,
+            staff_id=staff_id
+        )
+        
+        # 4. 瞬間秒速回傳 202 Accepted 與 task_id 給前端，保持系統超高效能
+        return Response({
+            "status": "accepted",
+            "task_id": task.id,
+            "message": "Payload received. Processing creation and AI audit in the background."
+        }, status=status.HTTP_202_ACCEPTED)

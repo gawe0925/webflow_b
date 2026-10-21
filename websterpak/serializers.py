@@ -146,7 +146,11 @@ class PatientBatchSerializer(serializers.ModelSerializer):
 
 
 class BatchAttachmentSerializer(serializers.ModelSerializer):
-    batch = serializers.PrimaryKeyRelatedField(queryset=PatientBatch.objects.all())
+    # this will generate PatientBatch instance
+    # batch = serializers.PrimaryKeyRelatedField(queryset=PatientBatch.objects.all())
+    
+    # this will only take PatientBatch's id as primary_key
+    batch = serializers.IntegerField(write_only=True)
 
     class Meta:
         model = BatchAttachment

@@ -172,3 +172,10 @@ CREDENTIALS_PATH = os.path.join(BASE_DIR, 'gcp-credentials.json')
 if os.path.exists(CREDENTIALS_PATH):
     os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = CREDENTIALS_PATH
 # ========== 測試用 ==========
+
+
+# ====================== Celery ======================
+# Celery Broker 設定 (使用 Redis 的 DB 0)
+CELERY_BROKER_URL = "redis://127.0.0.1:6379/0"
+CELERY_RESULT_BACKEND = "redis://127.0.0.1:6379/0"
+# # ====================== Celery ====================== 
