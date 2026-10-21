@@ -111,6 +111,13 @@ class SearchPacksArgs(BaseModel):
     model_config = {
         "extra": "forbid"
     }
+
+
+#  for pii check
+class PIICheckResult(BaseModel):
+    is_safe: bool = Field(..., description="Whether the content is safe, compliant, and free of sensitive PII or prohibited content.")
+    reason: str = Field(..., description="Brief reason if unsafe or non-compliant; fill with 'Passed' if safe.")
+    
 # ======================= Pydantic Validate =======================
 
 def _calculate_batch_overdue_status(

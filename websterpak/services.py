@@ -7,6 +7,7 @@ from django.db.models import Max
 from django.db import transaction
 from django.db.models import F
 from utils.crypto import decrypt_cryptojs_aes
+from utils.pii_guard import process_secure_attachment_pipeline
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,33 @@ def valid_manage_patient_request(request):
 
     log.debug("valid_manage_patient_request end")
     return (pharmacy, user)
+
+def valid_upload_request(request, validated_data):
+
+    pharmacy, staff = valid_manage_patient_request(request)
+
+    has_image = validated_data.get('image') is not None
+    has_base64 = bool(validated_data.get('image_base64'))
+
+    if not has_image and not has_base64:
+        raise serializers.ValidationError({
+            "image_base64": "Either 'image' or 'image_base64' must be provided."
+        })
+
+    if has_image and staff.role not in CAN_UPLOAD_IMG:
+        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for direct image upload")
+        raise serializers.ValidationError({
+            "image": "Direct image upload is restricted to administrators. Please use encrypted image_base64."
+        })
+
+    if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
+        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for base64 upload")
+        raise serializers.ValidationError({
+            "image_base64": "Your role is not authorized to upload encrypted attachments."
+        })
+    
+    return (pharmacy.id, staff.id)
+    
 # ========================== Validate process =========================
 
 # ========================== Create Staff =========================
@@ -398,44 +426,25 @@ def recent_histories(obj):
     return all_histories[1:4]
 
 # ========================== Create Batch Attachment =========================
-def create_batch_attachment(validated_data, request):
-    # 1. 驗證權限並取得 staff 實體
-    pharmacy, staff = valid_manage_patient_request(request)
-
-    # 2. 🌟 雙空檢查 (原本在 Serializer 的邏輯搬來這裡)
-    has_image = validated_data.get('image') is not None
-    has_base64 = bool(validated_data.get('image_base64'))
-
-    if not has_image and not has_base64:
-        raise serializers.ValidationError({
-            "image_base64": "Either 'image' or 'image_base64' must be provided."
-        })
-
-    # 3. 🌟 角色權限檢查 A：實體檔案上傳 (IMG)
-    if has_image and staff.role not in CAN_UPLOAD_IMG:
-        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for direct image upload")
-        raise serializers.ValidationError({
-            "image": "Direct image upload is restricted to administrators. Please use encrypted image_base64."
-        })
-
-    # 4. 🌟 角色權限檢查 B：加密字串上傳 (BASE64)
-    if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
-        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for base64 upload")
-        raise serializers.ValidationError({
-            "image_base64": "Your role is not authorized to upload encrypted attachments."
-        })
-
-    # 5. 多租戶隔離檢查 (確保 Batch 屬於當前藥局)
-    batch = validated_data.pop('batch')
-    if batch.patient.pharmacy != pharmacy:
-        raise serializers.ValidationError({"batch": "Unauthorized batch access"})
-
+def create_batch_attachment(validated_data, batch, staff):
     # 6. 後端解密與 AI 檢測準備
     image_base64 = validated_data.get('image_base64')
     if image_base64:
+        image_base64 = image_base64.split(";base64,")[1]
         try:
-            decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
-            # TODO: 可在此將 decrypted_raw 送去 ai_agent 做 PII 檢測
+            # decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
+            check_result = process_secure_attachment_pipeline(None, image_base64)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+                raise serializers.ValidationError({
+                    "image_base64": f"Content failed security inspection: {reason}"
+                })
+            
+        except serializers.ValidationError:
+            raise  # Re-raise DRF validation error directly
+        
         except Exception as e:
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
             raise serializers.ValidationError({"image_base64": "Invalid or corrupted encrypted payload."})

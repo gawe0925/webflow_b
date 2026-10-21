@@ -8,6 +8,7 @@ router.register(r'pharmacy', PharmacyVIewSet, basename='pharmacy')
 router.register(r'staff', StaffVIewSet, basename='staff')
 router.register(r'patients', PatientVIewSet, basename='patient')
 router.register(r'batches', PatientBatchVIewSet, basename='batches')
+router.register(r'attach', BatchAttachmentVIewSet, basename='attach')
 
 urlpatterns = [
     path('', include(router.urls)),
