@@ -42,25 +42,42 @@ def extract_text_with_google_vision(image_bytes: bytes) -> str:
     text_annotation = response.full_text_annotation
     return text_annotation.text.strip() if text_annotation else ""
 
-
-def process_secure_attachment_pipeline(request, encrypted_base64_str):
+def process_secure_pending_text_pipeline(request, pending_text):
     """
     Secure pipeline: Decrypt -> OCR (Google Vision) -> PII Audit (LLM) -> Save/Block
     """
     try:
-        # # 1. Decrypt the incoming encrypted string from the frontend (AES-256 CBC)
-        # decrypted_base64_image = decrypt_cryptojs_aes(encrypted_base64_str)
+        ai_service = HybridAIService(request=request)
+        ai_audit_result = ai_service.check_pii_content(pending_text)
         
-        # # 2. Convert back to image binary bytes (strip data URI prefix if present)
-        # if ',' in decrypted_base64_image:
-        #     _, encoded_data = decrypted_base64_image.split(',', 1)
-        # else:
-        #     encoded_data = decrypted_base64_image
+        if ai_audit_result["is_safe"]:
+            log.info("status: is_safe")
+            return True
+        else:
+            log.warn(f"status: blocked, reason: {ai_audit_result["reason"]}")
+            return {"status": "blocked", "reason": ai_audit_result["reason"]}
             
-        # image_bytes = base64.b64decode(encoded_data)
+    except Exception as e:
+        return {"status": "error", "reason": str(e)}
+
+def process_secure_image_attachment_pipeline(request, encrypted_base64_str):
+    """
+    Secure pipeline: Decrypt -> OCR (Google Vision) -> PII Audit (LLM) -> Save/Block
+    """
+    try:
+        # 1. Decrypt the incoming encrypted string from the frontend (AES-256 CBC)
+        decrypted_base64_image = decrypt_cryptojs_aes(encrypted_base64_str)
+        
+        # 2. Convert back to image binary bytes (strip data URI prefix if present)
+        if ',' in decrypted_base64_image:
+            _, encoded_data = decrypted_base64_image.split(',', 1)
+        else:
+            encoded_data = decrypted_base64_image
+            
+        image_bytes = base64.b64decode(encoded_data)
         
         # 3. Extract text using Google Cloud Vision OCR
-        ocr_text = extract_text_with_google_vision(encrypted_base64_str)
+        ocr_text = extract_text_with_google_vision(image_bytes)
         
         if not ocr_text:
             return {"is_safe": False, "reason": "No text detected in the image or text is unrecognizable. Blocked for privacy protection."}

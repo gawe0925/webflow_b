@@ -161,12 +161,8 @@ class BatchAttachment(models.Model):
         FAILURE = 4, 'Failure'
 
     batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='attachments')
-
     note = models.TextField(blank=True, null=True, help_text="Communication notes or observations")
-    # Firestore Base64 string fallback if storing as string
     image_base64 = models.TextField(blank=True, null=True, help_text="Base64 encoded string if stored in database")
-    image = models.ImageField(upload_to='batch_attachments/%Y/%m/', null=True, blank=True)
-
     celery_task_id = models.CharField(null=True, blank=True, max_length=255, unique=True)
     celery_status = models.SmallIntegerField(choices=Status.choices, default=Status.PENDING)
     is_pii_passed = models.BooleanField(default=False, help_text="Flag indicating AI passed PII check")

@@ -6,8 +6,9 @@ from django.db import IntegrityError
 from django.db.models import Max
 from django.db import transaction
 from django.db.models import F
+from utils.pii_guard import process_secure_image_attachment_pipeline, process_secure_pending_text_pipeline
 from utils.crypto import decrypt_cryptojs_aes
-from utils.pii_guard import process_secure_attachment_pipeline
+from datetime import datetime
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ def valid_upload_request(request, validated_data):
             "image_base64": "Your role is not authorized to upload encrypted attachments."
         })
     
-    return (pharmacy.id, staff.id)
+    return (pharmacy, staff)
     
 # ========================== Validate process =========================
 
@@ -426,18 +427,58 @@ def recent_histories(obj):
     return all_histories[1:4]
 
 # ========================== Create Batch Attachment =========================
-def create_batch_attachment(validated_data, batch, staff):
-    # 6. 後端解密與 AI 檢測準備
-    image_base64 = validated_data.get('image_base64')
-    if image_base64:
-        image_base64 = image_base64.split(";base64,")[1]
+def create_batch_attachment(validated_data, staff, attachment):
+    attachment.update(celery_status=attachment.Status.PROCESSING)
+
+    note = validated_data.get('note')
+    if note:
         try:
-            # decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
-            check_result = process_secure_attachment_pipeline(None, image_base64)
+            check_result = process_secure_pending_text_pipeline(None, note)
 
             if check_result is not True:
                 reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
                 log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+
+                attachment.update(
+                    celery_status = attachment.Status.FAILURE,
+                    error_message = f"Content failed security inspection: {reason}"
+                )
+
+                raise serializers.ValidationError({
+                    "note": f"Content failed security inspection: {reason}"
+                })
+
+        except serializers.ValidationError:
+            raise
+
+        except Exception as e:
+            err_msg = f"Attachment decryption or processing failed: {str(e)}"
+            log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
+
+            attachment.update(
+                celery_status = attachment.Status.FAILURE,
+                error_message = err_msg
+            )
+
+            raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
+
+
+    image_base64 = validated_data.get('image_base64')
+    if image_base64:
+        image_base64 = image_base64.split(";base64,")[1]
+        try:
+            decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
+            check_result = process_secure_image_attachment_pipeline(None, decrypted_raw)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+                
+                attachment.update(
+                    celery_status = attachment.Status.FAILURE,
+                    error_message = f"Content failed security inspection: {reason}"
+                )
+
                 raise serializers.ValidationError({
                     "image_base64": f"Content failed security inspection: {reason}"
                 })
@@ -446,18 +487,23 @@ def create_batch_attachment(validated_data, batch, staff):
             raise  # Re-raise DRF validation error directly
         
         except Exception as e:
+            err_msg = f"Attachment decryption or processing failed: {str(e)}"
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
-            raise serializers.ValidationError({"image_base64": "Invalid or corrupted encrypted payload."})
 
-    # 7. 建立物件並綁定上傳者與 history_user
-    attachment = BatchAttachment(
-        batch=batch,
-        uploaded_by=staff,
+            attachment.update(
+                celery_status = attachment.Status.FAILURE,
+                error_message = err_msg
+            )
+
+            raise serializers.ValidationError({"image_base64": "Invalid or corrupted encrypted payload."})
+        
+    
+
+    attachment.update(
+        checked_at=datetime.now(),
+        is_pii_passed=True,
+        celery_status=BatchAttachment.Status.SUCCESS,
         **validated_data
     )
-    
-    if hasattr(attachment, '_history_user'):
-        attachment._history_user = staff
 
-    attachment.save()
     return attachment
