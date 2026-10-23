@@ -1,7 +1,7 @@
 from celery import shared_task
 from django.conf import settings
 from .services import create_batch_attachment
-from .models import Staff, PatientBatch
+from .models import Staff, PatientBatch, BatchAttachment
 # Import your core service functions here
 # from .services import create_batch_attachment_core_logic 
 
@@ -9,7 +9,8 @@ from .models import Staff, PatientBatch
 def async_create_attachment_task(
     validated_data,
     pharmacy_id: str,
-    staff_id: str
+    staff_id: str,
+    attachment_id: str
 ):
     """
     Background task responsible for handling the full creation pipeline:
@@ -27,10 +28,11 @@ def async_create_attachment_task(
         batch_id = validated_data.pop('batch')
         batch = PatientBatch.objects.filter(id=batch_id, patient__pharmacy=pharmacy_id).first()
         staff = Staff.objects.filter(id=staff_id).first()
-        if not batch or not staff:
+        attachment = BatchAttachment.objects.filter(id=attachment_id)
+        if not batch or not staff or not attachment:
             raise
 
-        create_batch_attachment(validated_data, batch, staff)
+        create_batch_attachment(validated_data, staff, attachment)
         print(f"✅ [Celery Worker] Background creation and AI audit completed successfully!")
         
     except Exception as e:

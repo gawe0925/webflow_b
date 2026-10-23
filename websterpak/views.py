@@ -52,15 +52,28 @@ class BatchAttachmentVIewSet(ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        pharmacy_id, staff_id = valid_upload_request(request, serializer.validated_data)
+        pharmacy, staff = valid_upload_request(request, serializer.validated_data)
         
-        # 3. 🔑 關鍵：不寫 DB！直接把資料包裝好丟給 Celery 背景排隊
-        # 這裡把 request.data 轉成 dict 傳進去 (若是檔案上傳需要另外暫存路徑或處理)
+        # batch instance
+        batch = serializer.validated_data.pop('batch')
+        attachment = BatchAttachment.objects.create(
+            batch=batch,
+            uploaded_by=staff,
+            celery_status=BatchAttachment.Status.PENDING
+        )
+
         task = async_create_attachment_task.delay(
             validated_data=serializer.validated_data,
-            pharmacy_id=pharmacy_id,
-            staff_id=staff_id
+            pharmacy_id=pharmacy.id,
+            staff_id=staff.id,
+            attachment_id=attachment.id
         )
+
+        if hasattr(attachment, '_history_user'):
+            attachment._history_user = staff
+
+        attachment.celery_task_id = task.id
+        attachment.save()
         
         # 4. 瞬間秒速回傳 202 Accepted 與 task_id 給前端，保持系統超高效能
         return Response({
