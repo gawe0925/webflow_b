@@ -107,12 +107,21 @@ class PatientBatch(models.Model):
         UNPAID = 1, 'Unpaid'
         PAID = 2, 'Paid'
 
+    class CycleWeek(models.IntegerChoices):
+        ZONE_A = 1, 'Zone A (Week 1)'
+        ZONE_B = 2, 'Zone B (Week 2)'
+        ZONE_C = 3, 'Zone C (Week 3)'
+        ZONE_D = 4, 'Zone D (Week 4)'
+
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='batches')
     week_supply = models.IntegerField(default=1)
     notes = models.TextField(null=True, blank=True, max_length=500)
+    cycle_week = models.SmallIntegerField(null=True, blank=True, choices=CycleWeek.choices, default=CycleWeek.ZONE_A)
     start_date = models.DateField(null=True, blank=True)
     status = models.SmallIntegerField(choices=Status.choices, default=Status.TODO)
     payment_status = models.SmallIntegerField(choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
+    has_invoice = models.BooleanField(default=False)
+    has_documents = models.BooleanField(default=False, help_text="Repeats reminder or relative documents")
     
     # Tracking responsibility (null=True, on_delete=models.SET_NULL prevents losing logs if staff is deleted)
     last_modified_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True)
