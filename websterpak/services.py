@@ -19,7 +19,11 @@ PATIENT_MANAGE_ROLE = {
     Staff.Role.MANAGER,
     Staff.Role.PHARMACIST,
 }
-CAN_UPLOAD_IMG = {Staff.Role.ADMIN}
+CAN_CHECK_SCRIPT = {Staff.Role.PHARMACIST}
+PHARMACIST_ONLY_STATUS = {
+    PatientBatch.Status.REJECTED,
+    PatientBatch.Status.READY_FOR_DOCUMENTS
+}
 CAN_UPLOAD_BASE64_IMG = {
     Staff.Role.ADMIN,
     Staff.Role.MANAGER,
@@ -66,18 +70,11 @@ def valid_upload_request(request, validated_data):
 
     pharmacy, staff = valid_manage_patient_request(request)
 
-    has_image = validated_data.get('image') is not None
     has_base64 = bool(validated_data.get('image_base64'))
 
-    if not has_image and not has_base64:
+    if not has_base64:
         raise serializers.ValidationError({
             "image_base64": "Either 'image' or 'image_base64' must be provided."
-        })
-
-    if has_image and staff.role not in CAN_UPLOAD_IMG:
-        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for direct image upload")
-        raise serializers.ValidationError({
-            "image": "Direct image upload is restricted to administrators. Please use encrypted image_base64."
         })
 
     if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
@@ -298,6 +295,27 @@ def create_patient_batch(validated_data, request):
     _, staff = valid_manage_patient_request(request)
     log.debug("create_patient_batch - request has been validated")
 
+    #  pii check
+    notes = validated_data.get('notes')
+    if notes:
+        try:
+            check_result = process_secure_pending_text_pipeline(None, notes)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+
+                raise serializers.ValidationError({
+                    "note": f"Content failed security inspection: {reason}"
+                })
+
+        except serializers.ValidationError:
+            raise
+
+        except Exception as e:
+            log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
+            raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
+
     if PatientBatch.objects.filter(**validated_data).exists():
         log.debug("batch existed")
         raise serializers.ValidationError({"batch": "the batch is existed"})
@@ -342,6 +360,36 @@ def update_patient_batch(instance, validated_data, request):
     log.debug("update_patient_batch - validate request data/authorization")
     _, staff = valid_manage_patient_request(request)
     log.debug("update_patient_batch - request has been validated")
+
+    #  pii check
+    notes = validated_data.get('notes')
+    if notes:
+        try:
+            check_result = process_secure_pending_text_pipeline(None, notes)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+
+                raise serializers.ValidationError({
+                    "note": f"Content failed security inspection: {reason}"
+                })
+
+        except serializers.ValidationError:
+            raise
+
+        except Exception as e:
+            log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
+            raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
+    
+    curr_status = instance.status
+    new_status = validated_data.get('status')
+    if staff.role not in CAN_CHECK_SCRIPT:
+        if new_status in PHARMACIST_ONLY_STATUS and curr_status < PatientBatch.Status.REJECTED:
+            raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
+        elif new_status is PatientBatch.Status.REJECTED and curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
+            raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
+
 
     validated_data['last_modified_by'] = staff
 
