@@ -35,6 +35,13 @@ class PatientBatchVIewSet(ModelViewSet):
     serializer_class = PatientBatchSerializer
     permission_classes = [IsAuthenticated]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        cycle_week = self.request.query_params.get('cycle_week')
+        if cycle_week:
+            queryset = queryset.filter(cycle_week=cycle_week)
+        return queryset
+
 
 class PackVIewSet(ModelViewSet):
     queryset = Pack.objects.all()
