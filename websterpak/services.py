@@ -289,13 +289,24 @@ def update_patient(instance, validated_data, request):
         raise
 
 # ========================== Create PatientBatch =========================
+def get_cycle_week_from_date(start_date):
+    if start_date is None:
+        return 1
+        
+    # Get the ISO week number of the year
+    iso_week = start_date.isocalendar()[1]
+    
+    # Modulo 4 to cycle week numbers between 1, 2, 3, and 4
+    cycle = ((iso_week - 1) % 4) + 1
+    return cycle
+
 def create_patient_batch(validated_data, request):
-    log.info(f"create_patient_batch process begin")
+    log.info("create_patient_batch process begin")
     log.debug("create_patient_batch - validate request data/authorization")
     _, staff = valid_manage_patient_request(request)
     log.debug("create_patient_batch - request has been validated")
 
-    #  pii check
+    # Check for PII content in notes
     notes = validated_data.get('notes')
     if notes:
         try:
@@ -320,38 +331,45 @@ def create_patient_batch(validated_data, request):
         log.debug("batch existed")
         raise serializers.ValidationError({"batch": "the batch is existed"})
 
-    new_week_supply = validated_data.get('week_supply', None)
+    new_week_supply = validated_data.get('week_supply', 1)
+    cycle_week = validated_data.get('cycle_week', None)
+    start_date = validated_data.get('start_date', None)
+    
+    if cycle_week is None:
+        validated_data['cycle_week'] = get_cycle_week_from_date(start_date)
+
     validated_data['last_modified_by'] = staff
     
     try:
         log.debug("creating patient_batch")
         new_batch = PatientBatch(**validated_data)
-        # assign staff to be history's user
+        # Assign staff as the history tracking user
         new_batch._history_user = staff
 
         new_batch.save()
         log.debug(f"patient_batch id:{new_batch.id} is created")
+        
         log.debug("creating packs")
-        num = 1
-        pack_list = []
-        for _ in range(int(new_week_supply)):
-            pack_list.append(
-                Pack(batch=new_batch, pack_number=num)
-            )
-            num += 1
+        pack_list = [
+            Pack(batch=new_batch, pack_number=num)
+            for num in range(1, int(new_week_supply) + 1)
+        ]
 
         Pack.objects.bulk_create(pack_list)
-        log.debug(f"Batch_id:{new_batch.id} - {num} packs are created")
+        # Log the successful creation of packs
+        log.debug(f"Batch_id: {new_batch.id} - {len(pack_list)} packs are created")
+        
         return new_batch
+        
     except IntegrityError as e:
-        log.warning(f"Integrity error in create_staff: {e}")
+        log.warning(f"Integrity error in create_patient_batch: {e}")
         raise serializers.ValidationError({"patient_code": "Patient code already exists"})
         
     except serializers.ValidationError:
         raise
         
     except Exception as e:
-        log.error(f"create_patient failed: {e}", exc_info=True)
+        log.error(f"create_patient_batch failed: {e}", exc_info=True)
         raise
 
 # ========================== Update PatientBatch =========================
@@ -361,7 +379,7 @@ def update_patient_batch(instance, validated_data, request):
     _, staff = valid_manage_patient_request(request)
     log.debug("update_patient_batch - request has been validated")
 
-    #  pii check
+    # Check for PII content in notes
     notes = validated_data.get('notes')
     if notes:
         try:
@@ -383,13 +401,21 @@ def update_patient_batch(instance, validated_data, request):
             raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
     
     curr_status = instance.status
-    new_status = validated_data.get('status')
+    new_status = validated_data.get('status', None)
+    
     if staff.role not in CAN_CHECK_SCRIPT:
-        if new_status in PHARMACIST_ONLY_STATUS and curr_status < PatientBatch.Status.REJECTED:
+        if new_status is not None and new_status in PHARMACIST_ONLY_STATUS and curr_status < PatientBatch.Status.REJECTED:
             raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
-        elif new_status is PatientBatch.Status.REJECTED and curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
+        elif new_status == PatientBatch.Status.REJECTED and curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
             raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
-
+        
+    # Ensure new_status is not None before doing comparisons
+    if new_status is not None and curr_status == PatientBatch.Status.READY_FOR_DOCUMENTS and new_status > PatientBatch.Status.READY_FOR_DOCUMENTS:
+        # Fallback to instance value if field is missing in partial update
+        if not validated_data.get('has_documents', instance.has_documents):
+            raise serializers.ValidationError({"documents": "Documents is required for customer"})
+        if not validated_data.get('has_invoice', instance.has_invoice):
+            raise serializers.ValidationError({"invoice": "Invoice is required for customer"})
 
     validated_data['last_modified_by'] = staff
 
