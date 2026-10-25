@@ -19,7 +19,14 @@ PATIENT_MANAGE_ROLE = {
     Staff.Role.MANAGER,
     Staff.Role.PHARMACIST,
 }
-CAN_UPLOAD_IMG = {Staff.Role.ADMIN}
+CAN_CHECK_SCRIPT = {
+    Staff.Role.ADMIN,
+    Staff.Role.PHARMACIST
+}
+PHARMACIST_ONLY_STATUS = {
+    PatientBatch.Status.REJECTED,
+    PatientBatch.Status.READY_FOR_DOCUMENTS
+}
 CAN_UPLOAD_BASE64_IMG = {
     Staff.Role.ADMIN,
     Staff.Role.MANAGER,
@@ -66,18 +73,11 @@ def valid_upload_request(request, validated_data):
 
     pharmacy, staff = valid_manage_patient_request(request)
 
-    has_image = validated_data.get('image') is not None
     has_base64 = bool(validated_data.get('image_base64'))
 
-    if not has_image and not has_base64:
+    if not has_base64:
         raise serializers.ValidationError({
             "image_base64": "Either 'image' or 'image_base64' must be provided."
-        })
-
-    if has_image and staff.role not in CAN_UPLOAD_IMG:
-        log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for direct image upload")
-        raise serializers.ValidationError({
-            "image": "Direct image upload is restricted to administrators. Please use encrypted image_base64."
         })
 
     if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
@@ -292,48 +292,87 @@ def update_patient(instance, validated_data, request):
         raise
 
 # ========================== Create PatientBatch =========================
+def get_cycle_week_from_date(start_date):
+    if start_date is None:
+        return 1
+        
+    # Get the ISO week number of the year
+    iso_week = start_date.isocalendar()[1]
+    
+    # Modulo 4 to cycle week numbers between 1, 2, 3, and 4
+    cycle = ((iso_week - 1) % 4) + 1
+    return cycle
+
 def create_patient_batch(validated_data, request):
-    log.info(f"create_patient_batch process begin")
+    log.info("create_patient_batch process begin")
     log.debug("create_patient_batch - validate request data/authorization")
     _, staff = valid_manage_patient_request(request)
     log.debug("create_patient_batch - request has been validated")
+
+    # Check for PII content in notes
+    notes = validated_data.get('notes')
+    if notes:
+        try:
+            check_result = process_secure_pending_text_pipeline(None, notes)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+
+                raise serializers.ValidationError({
+                    "note": f"Content failed security inspection: {reason}"
+                })
+
+        except serializers.ValidationError:
+            raise
+
+        except Exception as e:
+            log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
+            raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
 
     if PatientBatch.objects.filter(**validated_data).exists():
         log.debug("batch existed")
         raise serializers.ValidationError({"batch": "the batch is existed"})
 
-    new_week_supply = validated_data.get('week_supply', None)
+    new_week_supply = validated_data.get('week_supply', 1)
+    cycle_week = validated_data.get('cycle_week', None)
+    start_date = validated_data.get('start_date', None)
+    
+    if cycle_week is None:
+        validated_data['cycle_week'] = get_cycle_week_from_date(start_date)
+
     validated_data['last_modified_by'] = staff
     
     try:
         log.debug("creating patient_batch")
         new_batch = PatientBatch(**validated_data)
-        # assign staff to be history's user
+        # Assign staff as the history tracking user
         new_batch._history_user = staff
 
         new_batch.save()
         log.debug(f"patient_batch id:{new_batch.id} is created")
+        
         log.debug("creating packs")
-        num = 1
-        pack_list = []
-        for _ in range(int(new_week_supply)):
-            pack_list.append(
-                Pack(batch=new_batch, pack_number=num)
-            )
-            num += 1
+        pack_list = [
+            Pack(batch=new_batch, pack_number=num)
+            for num in range(1, int(new_week_supply) + 1)
+        ]
 
         Pack.objects.bulk_create(pack_list)
-        log.debug(f"Batch_id:{new_batch.id} - {num} packs are created")
+        # Log the successful creation of packs
+        log.debug(f"Batch_id: {new_batch.id} - {len(pack_list)} packs are created")
+        
         return new_batch
+        
     except IntegrityError as e:
-        log.warning(f"Integrity error in create_staff: {e}")
+        log.warning(f"Integrity error in create_patient_batch: {e}")
         raise serializers.ValidationError({"patient_code": "Patient code already exists"})
         
     except serializers.ValidationError:
         raise
         
     except Exception as e:
-        log.error(f"create_patient failed: {e}", exc_info=True)
+        log.error(f"create_patient_batch failed: {e}", exc_info=True)
         raise
 
 # ========================== Update PatientBatch =========================
@@ -342,6 +381,59 @@ def update_patient_batch(instance, validated_data, request):
     log.debug("update_patient_batch - validate request data/authorization")
     _, staff = valid_manage_patient_request(request)
     log.debug("update_patient_batch - request has been validated")
+
+    # Check for PII content in notes
+    notes = validated_data.get('notes')
+    if notes:
+        try:
+            check_result = process_secure_pending_text_pipeline(None, notes)
+
+            if check_result is not True:
+                reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
+                log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
+
+                raise serializers.ValidationError({
+                    "note": f"Content failed security inspection: {reason}"
+                })
+
+        except serializers.ValidationError:
+            raise
+
+        except Exception as e:
+            log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
+            raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
+    
+    curr_status = instance.status
+    new_status = validated_data.get('status', None)
+    new_after_reject_status = validated_data.get('after_reject_status', 0)
+    
+    if staff.role not in CAN_CHECK_SCRIPT:
+        if new_status is not None and new_status in PHARMACIST_ONLY_STATUS and curr_status < PatientBatch.Status.REJECTED:
+            raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
+        elif new_status == PatientBatch.Status.REJECTED and curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
+            raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
+        elif curr_status == PatientBatch.Status.REJECTED and new_status is not None:
+            raise serializers.ValidationError({"status": "Unauthorized status update."})
+        
+    # Ensure new_status is not None before doing comparisons
+    if new_status is not None and curr_status == PatientBatch.Status.READY_FOR_DOCUMENTS and new_status > PatientBatch.Status.READY_FOR_DOCUMENTS:
+        # Fallback to instance value if field is missing in partial update
+        if not validated_data.get('has_documents', instance.has_documents):
+            raise serializers.ValidationError({"documents": "Documents is required for customer."})
+        if not validated_data.get('has_invoice', instance.has_invoice):
+            raise serializers.ValidationError({"invoice": "Invoice is required for customer."})
+        
+    if new_status == PatientBatch.Status.REJECTED:
+        if not validated_data.get('rejection_reason', instance.rejection_reason):
+            raise serializers.ValidationError({"rejection_reason": "Reason is required when rejecting a batch."})
+        
+    if new_after_reject_status > 0 and curr_status is not PatientBatch.Status.REJECTED:
+        raise serializers.ValidationError({"after_reject_status": "Invalid status update."})
+    
+    if curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
+        validated_data.pop('rejection_reason')
+        if instance.after_reject_status > 0:
+            validated_data['after_reject_status'] = 0
 
     validated_data['last_modified_by'] = staff
 
