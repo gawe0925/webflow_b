@@ -113,12 +113,19 @@ class PatientBatch(models.Model):
         ZONE_C = 3, 'Zone C (Week 3)'
         ZONE_D = 4, 'Zone D (Week 4)'
 
+    class AfterRejectStatus(models.IntegerChoices):
+        NONE = 0, 'None'                            # Normal (unaffected by rejection)
+        PROCESSING = 1, 'Processing (Fixing)'       # Re-fixing after being rejected
+        READY_FOR_RECHECK = 2, 'Ready for Recheck'  # Fixes completed, awaiting re-submission/review
+
     patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name='batches')
     week_supply = models.IntegerField(default=1)
     notes = models.TextField(null=True, blank=True, max_length=500)
     cycle_week = models.SmallIntegerField(null=True, blank=True, choices=CycleWeek.choices, default=CycleWeek.ZONE_A)
     start_date = models.DateField(null=True, blank=True)
     status = models.SmallIntegerField(choices=Status.choices, default=Status.TODO)
+    after_reject_status = models.SmallIntegerField(choices=AfterRejectStatus.choices, default=AfterRejectStatus.NONE)
+    rejection_reason = models.TextField(null=True, blank=True)
     payment_status = models.SmallIntegerField(choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
     has_invoice = models.BooleanField(default=False)
     has_documents = models.BooleanField(default=False, help_text="Repeats reminder or relative documents")

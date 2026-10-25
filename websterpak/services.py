@@ -19,7 +19,10 @@ PATIENT_MANAGE_ROLE = {
     Staff.Role.MANAGER,
     Staff.Role.PHARMACIST,
 }
-CAN_CHECK_SCRIPT = {Staff.Role.PHARMACIST}
+CAN_CHECK_SCRIPT = {
+    Staff.Role.ADMIN,
+    Staff.Role.PHARMACIST
+}
 PHARMACIST_ONLY_STATUS = {
     PatientBatch.Status.REJECTED,
     PatientBatch.Status.READY_FOR_DOCUMENTS
@@ -402,20 +405,35 @@ def update_patient_batch(instance, validated_data, request):
     
     curr_status = instance.status
     new_status = validated_data.get('status', None)
+    new_after_reject_status = validated_data.get('after_reject_status', 0)
     
     if staff.role not in CAN_CHECK_SCRIPT:
         if new_status is not None and new_status in PHARMACIST_ONLY_STATUS and curr_status < PatientBatch.Status.REJECTED:
             raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
         elif new_status == PatientBatch.Status.REJECTED and curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
             raise serializers.ValidationError({"status": "Access Denied. Pharmacists only."})
+        elif curr_status == PatientBatch.Status.REJECTED and new_status is not None:
+            raise serializers.ValidationError({"status": "Unauthorized status update."})
         
     # Ensure new_status is not None before doing comparisons
     if new_status is not None and curr_status == PatientBatch.Status.READY_FOR_DOCUMENTS and new_status > PatientBatch.Status.READY_FOR_DOCUMENTS:
         # Fallback to instance value if field is missing in partial update
         if not validated_data.get('has_documents', instance.has_documents):
-            raise serializers.ValidationError({"documents": "Documents is required for customer"})
+            raise serializers.ValidationError({"documents": "Documents is required for customer."})
         if not validated_data.get('has_invoice', instance.has_invoice):
-            raise serializers.ValidationError({"invoice": "Invoice is required for customer"})
+            raise serializers.ValidationError({"invoice": "Invoice is required for customer."})
+        
+    if new_status == PatientBatch.Status.REJECTED:
+        if not validated_data.get('rejection_reason', instance.rejection_reason):
+            raise serializers.ValidationError({"rejection_reason": "Reason is required when rejecting a batch."})
+        
+    if new_after_reject_status > 0 and curr_status is not PatientBatch.Status.REJECTED:
+        raise serializers.ValidationError({"after_reject_status": "Invalid status update."})
+    
+    if curr_status >= PatientBatch.Status.READY_FOR_DOCUMENTS:
+        validated_data.pop('rejection_reason')
+        if instance.after_reject_status > 0:
+            validated_data['after_reject_status'] = 0
 
     validated_data['last_modified_by'] = staff
 
