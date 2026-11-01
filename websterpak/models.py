@@ -133,6 +133,10 @@ class PatientBatch(models.Model):
     # Tracking responsibility (null=True, on_delete=models.SET_NULL prevents losing logs if staff is deleted)
     last_modified_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True)
 
+    # Record which pharmacist check this batch
+    checked_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True, related_name='checked_batches', help_text="Pharmacist who performed the clinical sign-off")
+    checked_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the clinical sign-off was completed")
+
     # Audit timestamps
     updated_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
