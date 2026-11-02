@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import F
 from utils.pii_guard import process_secure_image_attachment_pipeline, process_secure_pending_text_pipeline
 from utils.crypto import decrypt_cryptojs_aes
-from datetime import datetime
+from datetime import datetime, timezone
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +67,7 @@ def valid_manage_patient_request(request):
         raise serializers.ValidationError({"requested_user": "Unauthorized"})
 
     log.debug("valid_manage_patient_request end")
-    return (pharmacy, user)
+    return pharmacy, user
 
 def valid_upload_request(request, validated_data):
 
@@ -379,7 +379,7 @@ def create_patient_batch(validated_data, request):
 def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance: {instance.patient_code}")
     log.debug("update_patient_batch - validate request data/authorization")
-    _, staff = valid_manage_patient_request(request)
+    pharmacy, staff = valid_manage_patient_request(request)
     log.debug("update_patient_batch - request has been validated")
 
     # Check for PII content in notes
@@ -402,10 +402,22 @@ def update_patient_batch(instance, validated_data, request):
         except Exception as e:
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
             raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
+        
+    checked_by = validated_data.get('checked_by')
+    if checked_by.pharmacy != pharmacy:
+        raise serializers.ValidationError({"checked_by": "Unauthorized access"})
+    
+    if checked_by and not instance.checked_at:
+        validated_data['checked_at'] = timezone.now()
+    elif not checked_by:
+        validated_data.pop('checked_at')
     
     curr_status = instance.status
     new_status = validated_data.get('status', None)
     new_after_reject_status = validated_data.get('after_reject_status', 0)
+
+    if new_status >= PatientBatch.Status.PENDING_PHARMACIST_CHECK and not instance.is_all_packs_completed:
+        raise serializers.ValidationError({"packs": "Invalid status to update"})
     
     if staff.role not in CAN_CHECK_SCRIPT:
         if new_status is not None and new_status in PHARMACIST_ONLY_STATUS and curr_status < PatientBatch.Status.REJECTED:
@@ -419,9 +431,9 @@ def update_patient_batch(instance, validated_data, request):
     if new_status is not None and curr_status == PatientBatch.Status.READY_FOR_DOCUMENTS and new_status > PatientBatch.Status.READY_FOR_DOCUMENTS:
         # Fallback to instance value if field is missing in partial update
         if not validated_data.get('has_documents', instance.has_documents):
-            raise serializers.ValidationError({"documents": "Documents is required for customer."})
+            raise serializers.ValidationError({"documents": "Documents is required."})
         if not validated_data.get('has_invoice', instance.has_invoice):
-            raise serializers.ValidationError({"invoice": "Invoice is required for customer."})
+            raise serializers.ValidationError({"invoice": "Invoice is required."})
         
     if new_status == PatientBatch.Status.REJECTED:
         if not validated_data.get('rejection_reason', instance.rejection_reason):

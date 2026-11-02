@@ -152,6 +152,13 @@ class PatientBatch(models.Model):
 
     def __str__(self):
         return f"Batch #{self.id} | Patient: {self.patient.patient_code} | Status: {self.get_status_display()}"
+    
+    @property
+    def is_all_packs_completed(self):
+        packs = self.packs.all()
+        if not packs.exists():
+            return False
+        return not packs.filter(is_packed=False).exists()
 
 
 class Pack(models.Model):
