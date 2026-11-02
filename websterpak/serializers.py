@@ -104,7 +104,12 @@ class PatientBatchSerializer(serializers.ModelSerializer):
     """
     recent_histories = serializers.SerializerMethodField()
     patient = serializers.PrimaryKeyRelatedField(queryset=Patient.objects.all())
-    
+    checked_by = serializers.PrimaryKeyRelatedField(
+        queryset=Staff.objects.filter(role=Staff.Role.PHARMACIST), 
+        required=False, allow_null=True
+    )
+
+    checked_by_name = serializers.SerializerMethodField()
     last_modified_by_name = serializers.SerializerMethodField()
     patient_info = PatientSerializer(source='patient', read_only=True)
     packs = PackSerializer(many=True, read_only=True)
@@ -122,6 +127,9 @@ class PatientBatchSerializer(serializers.ModelSerializer):
             'payment_status',
             'last_modified_by',
             'last_modified_by_name',
+            'checked_by',
+            'checked_by_name',
+            'checked_at',
             'updated_at', 
             'created_at', 
             'recent_histories', 
@@ -134,6 +142,11 @@ class PatientBatchSerializer(serializers.ModelSerializer):
     def get_last_modified_by_name(self, obj):
         if obj.last_modified_by:
             return obj.last_modified_by.name
+        return None
+    
+    def get_checked_by_name(self, obj):
+        if obj.checked_by:
+            return obj.checked_by.name
         return None
     
     def create(self, validated_data):
