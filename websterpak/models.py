@@ -133,6 +133,10 @@ class PatientBatch(models.Model):
     # Tracking responsibility (null=True, on_delete=models.SET_NULL prevents losing logs if staff is deleted)
     last_modified_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True)
 
+    # Record which pharmacist check this batch
+    checked_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True, related_name='checked_batches', help_text="Pharmacist who performed the clinical sign-off")
+    checked_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the clinical sign-off was completed")
+
     # Audit timestamps
     updated_at = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -148,6 +152,13 @@ class PatientBatch(models.Model):
 
     def __str__(self):
         return f"Batch #{self.id} | Patient: {self.patient.patient_code} | Status: {self.get_status_display()}"
+    
+    @property
+    def is_all_packs_completed(self):
+        packs = self.packs.all()
+        if not packs.exists():
+            return False
+        return not packs.filter(is_packed=False).exists()
 
 
 class Pack(models.Model):
