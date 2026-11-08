@@ -35,7 +35,6 @@ ALLOWED_HOSTS = []
 
 
 # Application definition
-
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -49,11 +48,15 @@ INSTALLED_APPS = [
     # manage model histories
     'simple_history',
 
+    # CORS
+    'corsheaders',
+
     'websterpak',
     'ai_engine',
 ]
 
 MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -66,6 +69,18 @@ MIDDLEWARE = [
 
     'simple_history.middleware.HistoryRequestMiddleware',
 ]
+
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+]
+
+from corsheaders.defaults import default_headers
+
+CORS_ALLOW_HEADERS = list(default_headers) + [
+    'authorization',     # 用於傳遞第一層的 pharmacy JWT token
+    'x-staff-token',     # 用於傳遞第二層的 staff 安全憑證
+]
+
 
 ROOT_URLCONF = 'config.urls'
 

@@ -73,7 +73,7 @@ class PackSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         request = self.context['request']
-        return services.create_pack(instance, validated_data, request)
+        return services.update_pack(instance, validated_data, request)
 
     def delete(self, instance):
         request = self.context['request']
@@ -113,28 +113,20 @@ class PatientBatchSerializer(serializers.ModelSerializer):
     last_modified_by_name = serializers.SerializerMethodField()
     patient_info = PatientSerializer(source='patient', read_only=True)
     packs = PackSerializer(many=True, read_only=True)
+    patient_code = serializers.CharField(write_only=True, required=False)
+    patient = serializers.PrimaryKeyRelatedField(read_only=True)
 
     class Meta:
         model = PatientBatch
-        fields = [
-            'id',
-            'patient', 
-            'patient_info',
-            'week_supply', 
-            'notes', 
-            'start_date', 
-            'status', 
-            'payment_status',
-            'last_modified_by',
-            'last_modified_by_name',
-            'checked_by',
-            'checked_by_name',
-            'checked_at',
-            'updated_at', 
-            'created_at', 
-            'recent_histories', 
-            'packs'
-        ]
+        fields = '__all__'
+        extra_kwargs = {
+            'patient': {'required': False} # 讓 DRF 驗證時先放行，不要直接噴 This field is required.
+        }
+
+    def validate(self, attrs):
+        request = self.context['request']
+        attrs = services.validate_attrs(request, attrs, instance=self.instance)
+        return super().validate(attrs)
 
     def get_recent_histories(self, obj):
         return HistoricalBatchSerializer(services.recent_histories(obj), many=True).data

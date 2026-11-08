@@ -1,11 +1,13 @@
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.permissions import IsAuthenticated
 from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework.decorators import action
+from django.core.exceptions import ValidationError
 
 from rest_framework import status
 from rest_framework.response import Response
 from .tasks import async_create_attachment_task
-from .services import valid_upload_request
+from .services import valid_upload_request, authenticate_staff_generate_token
 
 from .models import *
 from .serializers import *
@@ -22,6 +24,36 @@ class StaffVIewSet(ModelViewSet):
     serializer_class = StaffSerializer
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
+
+    @action(detail=False, methods=['post'], url_path='staff_code_login')
+    def staff_code_login(self, request):
+        staff_code = request.data.get('staff_code')
+        pin = request.data.get('pin')
+        
+        # Retrieve pharmacy from request (injected by JWT or middleware)
+        pharmacy = getattr(request, 'pharmacy', None)
+        if not pharmacy and hasattr(request.user, 'is_authenticated') and request.user.is_authenticated:
+            pharmacy = request.user
+
+        try:
+            # Delegate all business/auth logic to services.py
+            staff, staff_token = authenticate_staff_generate_token(pharmacy, staff_code, pin)
+            
+            return Response({
+                "success": True,
+                "staff": {
+                    "id": staff.id,
+                    "staffCode": staff.staff_code,
+                    "name": staff.name,
+                    "role": staff.role,
+                },
+                "staff_token": staff_token
+            }, status=status.HTTP_200_OK)
+
+        except ValidationError as e:
+            return Response({"detail": e.messages[0] if hasattr(e, 'messages') else str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            return Response({"detail": "An unexpected error occurred."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class PatientVIewSet(ModelViewSet):
