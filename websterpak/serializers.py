@@ -12,28 +12,34 @@ class PharmacySerializer(serializers.ModelSerializer):
     class Meta:
         model = Pharmacy
         fields = '__all__'
-        read_only_fields = ['id', 'is_superuser']
+        read_only_fields = ['id']
 
     def create(self, validated_data):
         request = self.context['request']
+        validated_data.pop('is_superuser', None)
         return services.create_pharmacy(validated_data, request)
     
     def update(self, instance, validated_data):
         request = self.context['request']
+        validated_data.pop('is_superuser', None)
         return services.update_pharmacy(instance, validated_data, request)
 
 
 class StaffSerializer(serializers.ModelSerializer):
     pharmacy = serializers.ReadOnlyField(source='pharmacy.username')
+    pharmacy_id = serializers.IntegerField(required=False, write_only=True)
     pin_code = serializers.CharField(write_only=True)
 
     class Meta:
         model = Staff
         fields = '__all__'
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'created_at']
 
     def create(self, validated_data):
         request = self.context['request']
+        pharmacy_id = validated_data.pop('pharmacy_id', None)
+        if request.user.is_superuser and pharmacy_id:
+            validated_data['pharmacy_id'] = pharmacy_id
         return services.create_staff(validated_data, request)
 
     def update(self, instance, validated_data):

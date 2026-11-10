@@ -1,6 +1,5 @@
 from celery import shared_task
 from django.conf import settings
-from .services import create_batch_attachment
 from .models import Staff, PatientBatch, BatchAttachment
 # Import your core service functions here
 # from .services import create_batch_attachment_core_logic 
@@ -32,6 +31,7 @@ def async_create_attachment_task(
         if not batch or not staff or not attachment:
             raise
 
+        from .services import create_batch_attachment
         create_batch_attachment(validated_data, staff, attachment)
         print(f"✅ [Celery Worker] Background creation and AI audit completed successfully!")
         
