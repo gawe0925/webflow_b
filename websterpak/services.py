@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.core import signing
 import time
 from django.core.exceptions import PermissionDenied
+from .tasks import async_create_attachment_task
 
 log = logging.getLogger(__name__)
 
@@ -20,8 +21,9 @@ log = logging.getLogger(__name__)
 CAN_VIEW_ROLE = {'Admin', 'Pharmacist', 'Manager', 'Dispenser'}
 PATIENT_MANAGE_ROLE = {
     Staff.Role.ADMIN,
-    Staff.Role.MANAGER,
     Staff.Role.PHARMACIST,
+    Staff.Role.MANAGER,
+    Staff.Role.DISPENSER,
 }
 CAN_CHECK_SCRIPT = {
     Staff.Role.ADMIN,
@@ -38,29 +40,45 @@ CAN_UPLOAD_BASE64_IMG = {
     Staff.Role.DISPENSER
 }
 
-def valid_manage_staff_request(request):
+def valid_manage_staff_request(request, validated_data=None):
     log.debug("valid_manage_staff_request begin")
-    pharmacy = request.pharmacy
-    user = request.staff
+    is_superuser = request.user.is_superuser
+    pharmacy_id = validated_data.get('pharmacy_id')
 
-    if not user:
-        raise PermissionDenied("Unauthorized: Staff token is missing or invalid.")
+    if is_superuser and pharmacy_id:
+        log.debug(f"superuser: {request.user} try to create staff")
+        pharmacy = Pharmacy.objects.filter(id=pharmacy_id).first()
+        if not pharmacy:
+            log.error("Selected pharmacy not existed")
+            raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+        return pharmacy, None
+    else:
+        pharmacy = request.pharmacy
+        user = request.staff
 
-    if not pharmacy.has_authorized:
-        log.error("Pharmacy license unauthorized")
-        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+        if not user:
+            log.error("Staff token is missing or invalid.")
+            raise PermissionDenied("Unauthorized: Staff token is missing or invalid.")
 
-    if not (user and (user.is_admin or user.is_manager)):
-        log.error("requested_user unauthorized")
-        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+        if not pharmacy.has_authorized:
+            log.error("Pharmacy license unauthorized")
+            raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+
+        if not (user and (user.is_admin or user.is_manager)):
+            log.error("requested_user unauthorized")
+            raise serializers.ValidationError({"requested_user": "Unauthorized"})
     
     log.debug("valid_manage_staff_request end")
-    return (pharmacy, user)
+    return pharmacy, user
     
-def valid_manage_patient_request(request):
+def valid_manage_patient_request(request, validated_data=None, instance=None):
     log.debug("valid_manage_patient_request begin")
     pharmacy = request.pharmacy
     user = request.staff
+    curr_payment_status = instance.payment_status
+    new_payment_status = validated_data.get('payment_status')
+
+    valid_payment_status = [PatientBatch.PaymentStatus.UNPAID, PatientBatch.PaymentStatus.PAID]
 
     if pharmacy.is_staff:
         return (pharmacy, user)
@@ -72,6 +90,19 @@ def valid_manage_patient_request(request):
         log.error("Pharmacy license unauthorized")
         raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
     
+    controlled_fields = [
+        'patient', 'week_supply', 'notes', 'cycle_week', 'start_date', 'status', 
+        'after_reject_status', 'rejection_reason', 'is_account_payment', 'has_invoice', 
+        'has_reminder', 'last_modified_by', 'checked_by', 'checked_at', 'collected_at', 
+        'paid_at', 'updated_at', 'created_at'
+    ]
+
+    if curr_payment_status and new_payment_status:
+        if user.role not in PATIENT_MANAGE_ROLE and any(field in controlled_fields for field in validated_data.keys()):
+            raise serializers.ValidationError({"requested_user": "Unauthorized"})
+        if curr_payment_status and new_payment_status in valid_payment_status:
+            return pharmacy, user
+    
     if not (user and user.role in PATIENT_MANAGE_ROLE):
         log.error("requested_user unauthorized")
         raise serializers.ValidationError({"requested_user": "Unauthorized"})
@@ -79,7 +110,7 @@ def valid_manage_patient_request(request):
     log.debug("valid_manage_patient_request end")
     return pharmacy, user
 
-def valid_upload_request(request, validated_data):
+def valid_upload_request(request, validated_data=None):
 
     pharmacy, staff = valid_manage_patient_request(request)
 
@@ -136,7 +167,7 @@ def authenticate_staff_generate_token(pharmacy, staff_code: str, pin: str) -> St
 
 # ========================== Staff_code login =========================
 
-# ========================== Create Staff =========================
+# ========================== Create Pharmacy =========================
 def create_pharmacy(validated_data, request):
     if not request.user.is_staff:
         log.error(f"P{request.user} attempted to create a pharmacy without staff permission")
@@ -160,7 +191,7 @@ def create_pharmacy(validated_data, request):
         log.exception(f"Unexpected error during create a pharmacy: {str(e)}")
         raise e
 
-# ========================== Update Staff =========================
+# ========================== Update Pharmacy =========================
 def update_pharmacy(instance, validated_data, request):
     if not request.user.is_staff:
         log.error(f"User {request.user} attempted to update pharmacy without staff permission")
@@ -190,12 +221,18 @@ def update_pharmacy(instance, validated_data, request):
 # ========================== Create Staff =========================
 def create_staff(validated_data, request):
     log.info(f"create_staff process begin")
-    pharmacy, _ = valid_manage_staff_request(request)
+    pharmacy, _ = valid_manage_staff_request(request, validated_data)
 
     validated_data['pharmacy'] = pharmacy
     pin_code = validated_data.pop('pin_code', None)
+
+    admin_role = Staff.Role.ADMIN
+    role = validated_data.get('role')
+    superuser = request.user.is_superuser
+    staff_role = getattr(request, 'staff', None) and request.staff.role == admin_role
+    if role == admin_role and not (superuser or staff_role):
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
     
-    # 🌟 1. 主動檢查是否已經存在重複的 staff_code（推薦）
     if Staff.objects.filter(pharmacy=pharmacy, staff_code=validated_data.get('staff_code', None)).exists():
         raise serializers.ValidationError({"staff_code": "Staff code already exists"})
 
@@ -484,7 +521,7 @@ def create_patient_batch(validated_data, request):
 def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance ID: {instance.id}, Patient Code: {instance.patient.patient_code}")
     log.debug("update_patient_batch - validate request data/authorization")
-    pharmacy, staff = valid_manage_patient_request(request)
+    pharmacy, staff = valid_manage_patient_request(request, validated_data, instance)
     log.debug("update_patient_batch - request has been validated")
 
     # Check for PII content in notes
@@ -750,3 +787,33 @@ def create_batch_attachment(validated_data, staff, attachment):
     )
 
     return attachment
+
+# ========================== Serializer Services =========================
+
+# ========================== View Services =========================
+# ========================== BatchAttachmentVIewSet =========================
+def create_celery_tasks(request, validated_data):
+    pharmacy, staff = valid_upload_request(request, validated_data)
+        
+    # batch instance
+    batch = validated_data.pop('batch')
+    attachment = BatchAttachment.objects.create(
+        batch=batch,
+        uploaded_by=staff,
+        celery_status=BatchAttachment.Status.PENDING
+    )
+
+    task = async_create_attachment_task.delay(
+        validated_data=validated_data,
+        pharmacy_id=pharmacy.id,
+        staff_id=staff.id,
+        attachment_id=attachment.id
+    )
+
+    if hasattr(attachment, '_history_user'):
+        attachment._history_user = staff
+
+    attachment.celery_task_id = task.id
+    attachment.save()
+
+    return task.id

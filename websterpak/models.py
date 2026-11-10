@@ -190,8 +190,8 @@ class BatchAttachment(models.Model):
     class Status(models.IntegerChoices):
         PENDING = 1, 'Pending'
         PROCESSING = 2, 'Processing'
-        SUCCESS = 3, 'Success',
-        FAILURE = 4, 'Failure'
+        FAILURE = 3, 'Failure'
+        SUCCESS = 4, 'Success'
 
     batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='attachments')
     note = models.TextField(blank=True, null=True, help_text="Communication notes or observations")

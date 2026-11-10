@@ -81,6 +81,12 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
     'x-staff-token',     # 用於傳遞第二層的 staff 安全憑證
 ]
 
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'unique-snowflake',
+    }
+}
 
 ROOT_URLCONF = 'config.urls'
 
