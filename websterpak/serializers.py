@@ -67,23 +67,23 @@ class PatientSerializer(serializers.ModelSerializer):
         return services.update_patient(instance, validated_data, request)
     
 
-class PackSerializer(serializers.ModelSerializer):
+# class PackSerializer(serializers.ModelSerializer):
 
-    class Meta:
-        model = Pack
-        fields = '__all__'
+#     class Meta:
+#         model = Pack
+#         fields = '__all__'
 
-    def create(self, validated_data):
-        request = self.context['request']
-        return services.create_pack(validated_data, request)
+#     def create(self, validated_data):
+#         request = self.context['request']
+#         return services.create_pack(validated_data, request)
 
-    def update(self, instance, validated_data):
-        request = self.context['request']
-        return services.update_pack(instance, validated_data, request)
+#     def update(self, instance, validated_data):
+#         request = self.context['request']
+#         return services.update_pack(instance, validated_data, request)
 
-    def delete(self, instance):
-        request = self.context['request']
-        return services.delete_pack_and_reorder(instance, request)
+#     def delete(self, instance):
+#         request = self.context['request']
+#         return services.delete_pack_and_reorder(instance, request)
         
 
 class HistoricalBatchSerializer(serializers.ModelSerializer):
@@ -98,6 +98,21 @@ class HistoricalBatchSerializer(serializers.ModelSerializer):
 
     def get_modified_by(self, obj):
         return obj.history_user.name if obj.history_user else "System"
+    
+
+class PackInputSerializer(serializers.ModelSerializer):
+    # 已存在的 pack 用它來定位；新增的 pack 不要帶 id
+    id = serializers.IntegerField(required=False)
+
+    class Meta:
+        model = Pack
+        fields = ['id', 'pack_number', 'start_date', 'is_packed', 'barcode']
+        read_only_fields = ['barcode']
+        extra_kwargs = {
+            'pack_number': {'required': False},   # 新 pack 的編號由後端給
+            'start_date': {'required': False},
+            'is_packed': {'required': False},
+        }
 
 
 class PatientBatchSerializer(serializers.ModelSerializer):
@@ -118,9 +133,9 @@ class PatientBatchSerializer(serializers.ModelSerializer):
     checked_by_name = serializers.SerializerMethodField()
     last_modified_by_name = serializers.SerializerMethodField()
     patient_info = PatientSerializer(source='patient', read_only=True)
-    packs = PackSerializer(many=True, read_only=True)
     patient_code = serializers.CharField(write_only=True, required=False)
     patient = serializers.PrimaryKeyRelatedField(read_only=True)
+    packs = PackInputSerializer(many=True, required=False)
 
     class Meta:
         model = PatientBatch
@@ -166,7 +181,7 @@ class BatchAttachmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = BatchAttachment
         fields = [
-            'id', 'batch', 'note', 'image_base64', 'image', 
+            'id', 'batch', 'note', 'image_base64',
             'is_pii_passed', 'uploaded_by', 'created_at'
         ]
         read_only_fields = ['id', 'is_pii_passed', 'uploaded_by', 'created_at']
