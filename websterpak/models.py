@@ -101,6 +101,7 @@ class PatientBatch(models.Model):
         READY_FOR_DOCUMENTS = 6, 'Ready for Documents'
         READY_FOR_COLLECTION = 7, 'Ready for Collection'
         COLLECTED = 8, 'Collected'
+        ARCHIVED = 9, 'Archived'
 
     # IntegerChoices for payment status
     class PaymentStatus(models.IntegerChoices):
@@ -141,6 +142,17 @@ class PatientBatch(models.Model):
 
     collected_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the batch has been collected")
     paid_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the batch has been paid")
+
+    # archived function
+    has_new_batch = models.BooleanField(
+        default=False,
+        help_text="True once this batch has been rolled over into the next cycle",
+    )
+    archived_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when this batch was archived and rolled over",
+    )
 
     # Audit timestamps
     updated_at = models.DateTimeField(auto_now=True)

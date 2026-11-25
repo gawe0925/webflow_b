@@ -119,10 +119,10 @@ class PatientBatchVIewSet(ModelViewSet):
         cache.delete(f"pharmacy_{pharmacy_id}_batches")
 
 
-class PackVIewSet(ModelViewSet):
-    queryset = Pack.objects.select_related('batch').all()
-    serializer_class = PackSerializer
-    permission_classes = [IsAuthenticated]
+# class PackVIewSet(ModelViewSet):
+#     queryset = Pack.objects.select_related('batch').all()
+#     serializer_class = PackSerializer
+#     permission_classes = [IsAuthenticated]
 
 
 class BatchAttachmentVIewSet(ModelViewSet):
@@ -136,7 +136,7 @@ class BatchAttachmentVIewSet(ModelViewSet):
         serializer.is_valid(raise_exception=True)
 
         task_id = create_celery_tasks(request, serializer.validated_data)
-        
+        print('task_id:', task_id)
         # 4. 瞬間秒速回傳 202 Accepted 與 task_id 給前端，保持系統超高效能
         return Response({
             "status": "accepted",

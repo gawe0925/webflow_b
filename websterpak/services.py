@@ -71,15 +71,11 @@ def valid_manage_staff_request(request, validated_data=None):
     log.debug("valid_manage_staff_request end")
     return pharmacy, user
     
-def valid_manage_patient_request(request, validated_data=None, instance=None):
-    log.debug("valid_manage_patient_request begin")
+def valid_manage_request(request):
+    log.debug("valid_manage_request begin")
     pharmacy = request.pharmacy
     user = request.staff
-    curr_payment_status = instance.payment_status
-    new_payment_status = validated_data.get('payment_status')
-
-    valid_payment_status = [PatientBatch.PaymentStatus.UNPAID, PatientBatch.PaymentStatus.PAID]
-
+    
     if pharmacy.is_staff:
         return (pharmacy, user)
     
@@ -90,6 +86,23 @@ def valid_manage_patient_request(request, validated_data=None, instance=None):
         log.error("Pharmacy license unauthorized")
         raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
     
+    if not (user and user.role in PATIENT_MANAGE_ROLE):
+        log.error("requested_user unauthorized")
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+
+    return pharmacy, user
+
+def valid_manage_patient_request(request, validated_data=None, instance=None):
+    log.debug("valid_manage_patient_request begin")
+    pharmacy, user = valid_manage_request(request)
+
+    valid_payment_status = [PatientBatch.PaymentStatus.UNPAID, PatientBatch.PaymentStatus.PAID]
+
+    if validated_data:
+        new_payment_status = validated_data.get('payment_status')
+    if instance:
+        curr_payment_status = instance.payment_status
+
     controlled_fields = [
         'patient', 'week_supply', 'notes', 'cycle_week', 'start_date', 'status', 
         'after_reject_status', 'rejection_reason', 'is_account_payment', 'has_invoice', 
@@ -103,22 +116,18 @@ def valid_manage_patient_request(request, validated_data=None, instance=None):
         if curr_payment_status and new_payment_status in valid_payment_status:
             return pharmacy, user
     
-    if not (user and user.role in PATIENT_MANAGE_ROLE):
-        log.error("requested_user unauthorized")
-        raise serializers.ValidationError({"requested_user": "Unauthorized"})
-
     log.debug("valid_manage_patient_request end")
     return pharmacy, user
 
 def valid_upload_request(request, validated_data=None):
 
-    pharmacy, staff = valid_manage_patient_request(request)
+    pharmacy, staff = valid_manage_request(request)
 
     has_base64 = bool(validated_data.get('image_base64'))
 
     if not has_base64:
         raise serializers.ValidationError({
-            "image_base64": "Either 'image' or 'image_base64' must be provided."
+            "image_base64": "'image_base64' must be provided."
         })
 
     if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
@@ -357,7 +366,7 @@ def create_patient(validated_data, request):
 # ========================== Update Patient =========================
 def update_patient(instance, validated_data, request):
     log.debug("update_patient - validate request data/authorization")
-    valid_manage_patient_request(request)
+    valid_manage_patient_request(request, validated_data, instance)
     log.debug("update_patient - request has been validated")
 
     log.debug(f"update_patient start - instance: {instance.patient_code}")
@@ -365,7 +374,7 @@ def update_patient(instance, validated_data, request):
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
 
-        # instance.save()
+        instance.save()
 
         log.info(f"update_patient succeed - member updated: {instance.patient_code}")
         return instance
@@ -426,7 +435,7 @@ def get_cycle_week_from_date(start_date):
 def create_patient_batch(validated_data, request):
     log.info("create_patient_batch process begin")
     log.debug("create_patient_batch - validate request data/authorization")
-    _, staff = valid_manage_patient_request(request)
+    _, staff = valid_manage_request(request)
     log.debug("create_patient_batch - request has been validated")
 
     # Check for PII content in notes
@@ -450,6 +459,8 @@ def create_patient_batch(validated_data, request):
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
             raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
 
+    packs_data = validated_data.pop('packs', [])
+
     if PatientBatch.objects.filter(**validated_data).exists():
         log.debug("batch existed")
         raise serializers.ValidationError({"batch": "the batch is existed"})
@@ -457,7 +468,6 @@ def create_patient_batch(validated_data, request):
     new_week_supply = validated_data.get('week_supply', 1)
     cycle_week = validated_data.get('cycle_week')
     start_date = validated_data.get('start_date')
-    packs_data = validated_data.pop('packs', [])
 
     if cycle_week is None:
         validated_data['cycle_week'] = get_cycle_week_from_date(start_date)
@@ -481,8 +491,9 @@ def create_patient_batch(validated_data, request):
                 pack_list.append(
                     Pack(
                         batch=new_batch,
-                        pack_number=p.get('packNumber', idx + 1),
-                        start_date=p.get('startDate') # 存入剛新增的 Pack 日期欄位
+                        pack_number=p.get('pack_number', idx + 1),
+                        start_date=p.get('start_date'),
+                        is_packed=p.get('is_packed', False),
                     )
                 )
         else:
@@ -518,6 +529,39 @@ def create_patient_batch(validated_data, request):
         raise
 
 # ========================== Update PatientBatch =========================
+def sync_packs(batch, packs_data):
+    # 把 batch 的 packs 同步成 packs_data（不在陣列裡的就是刪除）。
+    existing = {p.id: p for p in batch.packs.all()}   # get_queryset 有 prefetch，這份是本次 request 開始時的狀態
+    kept_ids = set()
+    next_number = max([p.pack_number for p in existing.values()], default=0)
+
+    for item in packs_data:
+        pack_id = item.get('id')
+
+        if pack_id:
+            if pack_id not in existing:
+                raise serializers.ValidationError(
+                    {"packs": f"Pack {pack_id} does not belong to this batch."}
+                )
+            pack = existing[pack_id]
+            if 'start_date' in item:
+                pack.start_date = item['start_date']
+            if 'is_packed' in item:
+                pack.is_packed = item['is_packed']
+            pack.save(update_fields=['start_date', 'is_packed'])
+            kept_ids.add(pack_id)
+        else:
+            next_number += 1
+            new_pack = Pack.objects.create(
+                batch=batch,
+                pack_number=next_number,
+                start_date=item.get('start_date'),
+                is_packed=item.get('is_packed', False),
+            )
+            kept_ids.add(new_pack.id)
+
+    batch.packs.exclude(id__in=kept_ids).delete()   # kept_ids 為空時等於全刪
+
 def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance ID: {instance.id}, Patient Code: {instance.patient.patient_code}")
     log.debug("update_patient_batch - validate request data/authorization")
@@ -624,12 +668,28 @@ def update_patient_batch(instance, validated_data, request):
 
     validated_data['last_modified_by'] = staff
 
-    try:
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
+    packs_data = validated_data.pop('packs', None)
 
-        instance._history_user = staff
-        instance.save()
+    pack_lock_status = PatientBatch.Status.PENDING_PHARMACIST_CHECK
+    if packs_data is not None and (
+        instance.status >= pack_lock_status
+        or (new_status is not None and new_status >= pack_lock_status)
+    ):
+        raise serializers.ValidationError({
+            "packs": "Packs can no longer be changed once the batch has reached Pending Pharmacist Check."
+        })
+
+    try:
+        with transaction.atomic():
+            for attr, value in validated_data.items():
+                setattr(instance, attr, value)
+
+            instance._history_user = staff
+            instance.save()
+
+            if packs_data is not None:
+                sync_packs(instance, packs_data)
+                instance._prefetched_objects_cache = {}   # 讓回傳看到新的 packs
 
         log.info(f"update_patient succeed - member updated: {instance.id}")
         return instance
@@ -642,7 +702,7 @@ def update_patient_batch(instance, validated_data, request):
 def create_pack(validated_data, request):
     log.info(f"create_pack process begin")
     log.debug("create_packs - validate request data/authorization")
-    valid_manage_patient_request(request)
+    valid_manage_request(request)
     log.debug("create_packs - request has been validated")
     
     batch = validated_data.get('batch', None)
@@ -660,7 +720,7 @@ def create_pack(validated_data, request):
 # ========================== Update Pack =========================
 def update_pack(instance, validated_data, request):
     log.debug("update_pack - validate request data/authorization")
-    valid_manage_patient_request(request)
+    valid_manage_request(request)
     log.debug("update_pack - request has been validated")
 
     try:
