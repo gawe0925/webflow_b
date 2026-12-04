@@ -82,6 +82,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
+    'django.middleware.gzip.GZipMiddleware',
     'django.middleware.security.SecurityMiddleware',
     # 正式環境沒有 nginx 幫忙送靜態檔，交給 WhiteNoise
     'whitenoise.middleware.WhiteNoiseMiddleware',
