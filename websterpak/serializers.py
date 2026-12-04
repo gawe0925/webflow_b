@@ -140,6 +140,7 @@ class PatientBatchSerializer(serializers.ModelSerializer):
     class Meta:
         model = PatientBatch
         fields = '__all__'
+        read_only_fields = ['has_new_batch', 'archived_at']
         extra_kwargs = {
             'patient': {'required': False} # 讓 DRF 驗證時先放行，不要直接噴 This field is required.
         }
@@ -171,20 +172,48 @@ class PatientBatchSerializer(serializers.ModelSerializer):
         return services.update_patient_batch(instance, validated_data, request)
 
 
+class PublicUploadSerializer(serializers.Serializer):
+    batch = serializers.IntegerField()
+    token = serializers.CharField(max_length=2048)
+    image_base64 = serializers.CharField()
+
+
 class BatchAttachmentSerializer(serializers.ModelSerializer):
-    # this will generate PatientBatch instance
-    batch = serializers.PrimaryKeyRelatedField(queryset=PatientBatch.objects.all())
-    
-    # this will only take PatientBatch's id as primary_key
-    # batch = serializers.IntegerField(write_only=True)
+    batch_patient_code = serializers.CharField(
+        source='batch.patient.patient_code', read_only=True
+    )
 
     class Meta:
         model = BatchAttachment
         fields = [
-            'id', 'batch', 'note', 'image_base64',
-            'is_pii_passed', 'uploaded_by', 'created_at'
+            'id', 'batch', 'batch_patient_code', 'note', 'image_base64',
+            'celery_status', 'is_pii_passed', 'error_message', 'checked_at',
+            'uploaded_by', 'created_at',
         ]
-        read_only_fields = ['id', 'is_pii_passed', 'uploaded_by', 'created_at']
+        read_only_fields = [
+            'id', 'batch_patient_code', 'celery_status', 'is_pii_passed',
+            'error_message', 'checked_at', 'uploaded_by', 'created_at',
+        ]
 
-    def create(self, validated_data):
-        return services.create_batch_attachment(validated_data, self.context['request'])
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+
+        # 只能掛到自己藥局的 batch
+        if request and request.user.is_authenticated and not request.user.is_superuser:
+            fields['batch'].queryset = PatientBatch.objects.filter(
+                patient__pharmacy=request.user
+            )
+
+        # 建立後不允許把附件搬到別的 batch
+        if self.instance is not None:
+            fields['batch'].read_only = True
+
+        return fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        if request is None or request.query_params.get('include_images') != '1':
+            data.pop('image_base64', None)
+        return data
