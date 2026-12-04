@@ -31,7 +31,9 @@ log = logging.getLogger(__name__)
 
 
 class PharmacyVIewSet(ModelViewSet):
-    queryset = Pharmacy.objects.prefetch_related('staffs', 'patients').all()
+    # serializer 只輸出 Pharmacy 自己的欄位，staffs/patients 沒人讀，
+    # 多加 prefetch 等於每個 request 多兩條查詢。
+    queryset = Pharmacy.objects.all()
     serializer_class = PharmacySerializer
     permission_classes = [IsAuthenticated]
 
@@ -106,7 +108,8 @@ class StaffVIewSet(ModelViewSet):
 
 
 class PatientVIewSet(ModelViewSet):
-    queryset = Patient.objects.select_related('pharmacy').prefetch_related('batches').all()
+    # PatientSerializer 不會輸出 batches，prefetch 只是白掃一次全部 batch。
+    queryset = Patient.objects.select_related('pharmacy').all()
     serializer_class = PatientSerializer
     permission_classes = [IsAuthenticated]
 
@@ -119,10 +122,12 @@ class PatientBatchVIewSet(ModelViewSet):
     def get_queryset(self):
         pharmacy = self.request.user
 
+        # 序列化會用到 patient（含 patient.pharmacy）、checked_by、last_modified_by；
+        # 沒 join 的話每一列都要再各打一次查詢（實測 112 列 = 112 條 pharmacy + 112 條 staff）。
         queryset = (
             PatientBatch.objects
             .filter(patient__pharmacy=pharmacy)
-            .select_related('patient', 'checked_by')
+            .select_related('patient__pharmacy', 'checked_by', 'last_modified_by')
             .prefetch_related('packs', 'attachments')
         )
 
@@ -137,6 +142,12 @@ class PatientBatchVIewSet(ModelViewSet):
 
         return queryset
     
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        # 只有明示 ?with_history=1 才回傳歷史（前端目前沒用到）。
+        context['include_history'] = self.request.query_params.get('with_history') == '1'
+        return context
+
     def perform_create(self, serializer):
         serializer.save()
 
