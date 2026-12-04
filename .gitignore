@@ -16,6 +16,11 @@ staticfiles/
 # 本地資料庫與環境變數檔
 *.sqlite3
 .env
+.env.supabase
 
 # VS Code 設定
 .vscode/
+
+# 匯入 Supabase 用的 dump/備份（含病患資料與密碼雜湊）
+_migration/
+
