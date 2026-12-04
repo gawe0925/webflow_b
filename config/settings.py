@@ -143,7 +143,12 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "public_upload": "30/min",
         "ai_ask": "60/hour",
+        "login": "20/min",
+        "staff_login": "30/min",
     },
+    # Render 前面只有一層代理：節流取 X-Forwarded-For 的最後一段（真實 client IP）。
+    # 不設的話 DRF 會把整個 header 字串當 key，攻擊者自己塞 header 就能繞過節流。
+    "NUM_PROXIES": 1,
 }
 
 # ai_engine 的用量 log（token / cache 命中 / finish_reason）預設是看不到的，
@@ -247,10 +252,12 @@ MAILERS = {
 from datetime import timedelta
 
 SIMPLE_JWT = {
-    # 將 Access Token 設定為 36500 天（約 100 年）
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=36500),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=36500),
-    # ... 其他原有的設定
+    # 原本是 36500 天（100 年）的測試值：token 一旦外流就永遠有效、也無法撤銷。
+    # 前端只存 access token 而且完全沒有自動 refresh，所以期限不能太短，
+    # 12 小時 = 一天開一次店登入一次。refresh 給 7 天，等前端接上
+    # /api/token/refresh/ 之後就能改成短 access + 自動續期。
+    'ACCESS_TOKEN_LIFETIME': timedelta(hours=12),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
 }
 
 import os
