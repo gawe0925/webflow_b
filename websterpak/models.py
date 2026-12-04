@@ -101,11 +101,13 @@ class PatientBatch(models.Model):
         READY_FOR_DOCUMENTS = 6, 'Ready for Documents'
         READY_FOR_COLLECTION = 7, 'Ready for Collection'
         COLLECTED = 8, 'Collected'
+        ARCHIVED = 9, 'Archived'
 
     # IntegerChoices for payment status
     class PaymentStatus(models.IntegerChoices):
-        UNPAID = 1, 'Unpaid'
-        PAID = 2, 'Paid'
+        NONE = 1, 'None'
+        UNPAID = 2, 'Unpaid'
+        PAID = 3, 'Paid'
 
     class CycleWeek(models.IntegerChoices):
         ZONE_A = 1, 'Zone A (Week 1)'
@@ -126,9 +128,10 @@ class PatientBatch(models.Model):
     status = models.SmallIntegerField(choices=Status.choices, default=Status.TODO)
     after_reject_status = models.SmallIntegerField(choices=AfterRejectStatus.choices, default=AfterRejectStatus.NONE)
     rejection_reason = models.TextField(null=True, blank=True)
+    is_account_payment = models.BooleanField(default=False)
     payment_status = models.SmallIntegerField(choices=PaymentStatus.choices, default=PaymentStatus.UNPAID)
     has_invoice = models.BooleanField(default=False)
-    has_documents = models.BooleanField(default=False, help_text="Repeats reminder or relative documents")
+    has_reminder = models.BooleanField(default=False, help_text="Repeats reminder or relative documents")
     
     # Tracking responsibility (null=True, on_delete=models.SET_NULL prevents losing logs if staff is deleted)
     last_modified_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True)
@@ -136,6 +139,20 @@ class PatientBatch(models.Model):
     # Record which pharmacist check this batch
     checked_by = models.ForeignKey(Staff, on_delete=models.SET_NULL, null=True, blank=True, related_name='checked_batches', help_text="Pharmacist who performed the clinical sign-off")
     checked_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the clinical sign-off was completed")
+
+    collected_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the batch has been collected")
+    paid_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp when the batch has been paid")
+
+    # archived function
+    has_new_batch = models.BooleanField(
+        default=False,
+        help_text="True once this batch has been rolled over into the next cycle",
+    )
+    archived_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when this batch was archived and rolled over",
+    )
 
     # Audit timestamps
     updated_at = models.DateTimeField(auto_now=True)
@@ -163,6 +180,7 @@ class PatientBatch(models.Model):
 
 class Pack(models.Model):
     batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='packs')
+    start_date = models.DateField(null=True, blank=True)
     pack_number = models.PositiveSmallIntegerField(help_text="Pack sequence number (e.g., 1, 2, 3...)")
     # Unique barcode string printed on the physical Pack label
     barcode = models.CharField(max_length=64, unique=True, null=True, blank=True, db_index=True)
@@ -184,8 +202,8 @@ class BatchAttachment(models.Model):
     class Status(models.IntegerChoices):
         PENDING = 1, 'Pending'
         PROCESSING = 2, 'Processing'
-        SUCCESS = 3, 'Success',
-        FAILURE = 4, 'Failure'
+        FAILURE = 3, 'Failure'
+        SUCCESS = 4, 'Success'
 
     batch = models.ForeignKey(PatientBatch, on_delete=models.CASCADE, related_name='attachments')
     note = models.TextField(blank=True, null=True, help_text="Communication notes or observations")

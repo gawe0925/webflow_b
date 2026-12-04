@@ -35,7 +35,6 @@ ALLOWED_HOSTS = []
 
 
 # Application definition
-
 INSTALLED_APPS = [
     'django.contrib.admin',
     'django.contrib.auth',
@@ -49,11 +48,15 @@ INSTALLED_APPS = [
     # manage model histories
     'simple_history',
 
+    # CORS
+    'corsheaders',
+
     'websterpak',
     'ai_engine',
 ]
 
 MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -66,6 +69,24 @@ MIDDLEWARE = [
 
     'simple_history.middleware.HistoryRequestMiddleware',
 ]
+
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+]
+
+from corsheaders.defaults import default_headers
+
+CORS_ALLOW_HEADERS = list(default_headers) + [
+    'authorization',     # 用於傳遞第一層的 pharmacy JWT token
+    'x-staff-token',     # 用於傳遞第二層的 staff 安全憑證
+]
+
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'unique-snowflake',
+    }
+}
 
 ROOT_URLCONF = 'config.urls'
 
@@ -87,7 +108,32 @@ TEMPLATES = [
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
-    )
+    ),
+    "EXCEPTION_HANDLER": "config.exceptions.api_exception_handler",
+    "DEFAULT_THROTTLE_RATES": {
+        "public_upload": "30/min",
+        "ai_ask": "60/hour",
+    },
+}
+
+# ai_engine 的用量 log（token / cache 命中 / finish_reason）預設是看不到的，
+# 沒有這個設定就無法判斷額度花在哪。
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'simple': {'format': '[{asctime}] {levelname} {name}: {message}', 'style': '{'},
+    },
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler', 'formatter': 'simple'},
+    },
+    'loggers': {
+        'ai_engine': {
+            'handlers': ['console'],
+            'level': 'DEBUG' if DEBUG else 'INFO',
+            'propagate': False,
+        },
+    },
 }
 
 WSGI_APPLICATION = 'config.wsgi.application'
@@ -178,4 +224,14 @@ if os.path.exists(CREDENTIALS_PATH):
 # Celery Broker 設定 (使用 Redis 的 DB 0)
 CELERY_BROKER_URL = "redis://127.0.0.1:6379/0"
 CELERY_RESULT_BACKEND = "redis://127.0.0.1:6379/0"
-# # ====================== Celery ====================== 
+
+from celery.schedules import crontab
+
+CELERY_BEAT_SCHEDULE = {
+    'archive-eligible-batches-hourly': {
+        'task': 'websterpak.archive_eligible_batches',
+        'schedule': crontab(minute=0),          # 每小時整點掃一次
+        'kwargs': {'grace_hours': 48},
+    },
+}
+# # ====================== Celery ======================

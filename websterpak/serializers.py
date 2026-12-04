@@ -12,28 +12,34 @@ class PharmacySerializer(serializers.ModelSerializer):
     class Meta:
         model = Pharmacy
         fields = '__all__'
-        read_only_fields = ['id', 'is_superuser']
+        read_only_fields = ['id']
 
     def create(self, validated_data):
         request = self.context['request']
+        validated_data.pop('is_superuser', None)
         return services.create_pharmacy(validated_data, request)
     
     def update(self, instance, validated_data):
         request = self.context['request']
+        validated_data.pop('is_superuser', None)
         return services.update_pharmacy(instance, validated_data, request)
 
 
 class StaffSerializer(serializers.ModelSerializer):
     pharmacy = serializers.ReadOnlyField(source='pharmacy.username')
+    pharmacy_id = serializers.IntegerField(required=False, write_only=True)
     pin_code = serializers.CharField(write_only=True)
 
     class Meta:
         model = Staff
         fields = '__all__'
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'created_at']
 
     def create(self, validated_data):
         request = self.context['request']
+        pharmacy_id = validated_data.pop('pharmacy_id', None)
+        if request.user.is_superuser and pharmacy_id:
+            validated_data['pharmacy_id'] = pharmacy_id
         return services.create_staff(validated_data, request)
 
     def update(self, instance, validated_data):
@@ -61,23 +67,23 @@ class PatientSerializer(serializers.ModelSerializer):
         return services.update_patient(instance, validated_data, request)
     
 
-class PackSerializer(serializers.ModelSerializer):
+# class PackSerializer(serializers.ModelSerializer):
 
-    class Meta:
-        model = Pack
-        fields = '__all__'
+#     class Meta:
+#         model = Pack
+#         fields = '__all__'
 
-    def create(self, validated_data):
-        request = self.context['request']
-        return services.create_pack(validated_data, request)
+#     def create(self, validated_data):
+#         request = self.context['request']
+#         return services.create_pack(validated_data, request)
 
-    def update(self, instance, validated_data):
-        request = self.context['request']
-        return services.create_pack(instance, validated_data, request)
+#     def update(self, instance, validated_data):
+#         request = self.context['request']
+#         return services.update_pack(instance, validated_data, request)
 
-    def delete(self, instance):
-        request = self.context['request']
-        return services.delete_pack_and_reorder(instance, request)
+#     def delete(self, instance):
+#         request = self.context['request']
+#         return services.delete_pack_and_reorder(instance, request)
         
 
 class HistoricalBatchSerializer(serializers.ModelSerializer):
@@ -92,6 +98,21 @@ class HistoricalBatchSerializer(serializers.ModelSerializer):
 
     def get_modified_by(self, obj):
         return obj.history_user.name if obj.history_user else "System"
+    
+
+class PackInputSerializer(serializers.ModelSerializer):
+    # 已存在的 pack 用它來定位；新增的 pack 不要帶 id
+    id = serializers.IntegerField(required=False)
+
+    class Meta:
+        model = Pack
+        fields = ['id', 'pack_number', 'start_date', 'is_packed', 'barcode']
+        read_only_fields = ['barcode']
+        extra_kwargs = {
+            'pack_number': {'required': False},   # 新 pack 的編號由後端給
+            'start_date': {'required': False},
+            'is_packed': {'required': False},
+        }
 
 
 class PatientBatchSerializer(serializers.ModelSerializer):
@@ -112,29 +133,22 @@ class PatientBatchSerializer(serializers.ModelSerializer):
     checked_by_name = serializers.SerializerMethodField()
     last_modified_by_name = serializers.SerializerMethodField()
     patient_info = PatientSerializer(source='patient', read_only=True)
-    packs = PackSerializer(many=True, read_only=True)
+    patient_code = serializers.CharField(write_only=True, required=False)
+    patient = serializers.PrimaryKeyRelatedField(read_only=True)
+    packs = PackInputSerializer(many=True, required=False)
 
     class Meta:
         model = PatientBatch
-        fields = [
-            'id',
-            'patient', 
-            'patient_info',
-            'week_supply', 
-            'notes', 
-            'start_date', 
-            'status', 
-            'payment_status',
-            'last_modified_by',
-            'last_modified_by_name',
-            'checked_by',
-            'checked_by_name',
-            'checked_at',
-            'updated_at', 
-            'created_at', 
-            'recent_histories', 
-            'packs'
-        ]
+        fields = '__all__'
+        read_only_fields = ['has_new_batch', 'archived_at']
+        extra_kwargs = {
+            'patient': {'required': False} # 讓 DRF 驗證時先放行，不要直接噴 This field is required.
+        }
+
+    def validate(self, attrs):
+        request = self.context['request']
+        attrs = services.validate_attrs(request, attrs, instance=self.instance)
+        return super().validate(attrs)
 
     def get_recent_histories(self, obj):
         return HistoricalBatchSerializer(services.recent_histories(obj), many=True).data
@@ -158,20 +172,48 @@ class PatientBatchSerializer(serializers.ModelSerializer):
         return services.update_patient_batch(instance, validated_data, request)
 
 
+class PublicUploadSerializer(serializers.Serializer):
+    batch = serializers.IntegerField()
+    token = serializers.CharField(max_length=2048)
+    image_base64 = serializers.CharField()
+
+
 class BatchAttachmentSerializer(serializers.ModelSerializer):
-    # this will generate PatientBatch instance
-    batch = serializers.PrimaryKeyRelatedField(queryset=PatientBatch.objects.all())
-    
-    # this will only take PatientBatch's id as primary_key
-    # batch = serializers.IntegerField(write_only=True)
+    batch_patient_code = serializers.CharField(
+        source='batch.patient.patient_code', read_only=True
+    )
 
     class Meta:
         model = BatchAttachment
         fields = [
-            'id', 'batch', 'note', 'image_base64', 'image', 
-            'is_pii_passed', 'uploaded_by', 'created_at'
+            'id', 'batch', 'batch_patient_code', 'note', 'image_base64',
+            'celery_status', 'is_pii_passed', 'error_message', 'checked_at',
+            'uploaded_by', 'created_at',
         ]
-        read_only_fields = ['id', 'is_pii_passed', 'uploaded_by', 'created_at']
+        read_only_fields = [
+            'id', 'batch_patient_code', 'celery_status', 'is_pii_passed',
+            'error_message', 'checked_at', 'uploaded_by', 'created_at',
+        ]
 
-    def create(self, validated_data):
-        return services.create_batch_attachment(validated_data, self.context['request'])
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+
+        # 只能掛到自己藥局的 batch
+        if request and request.user.is_authenticated and not request.user.is_superuser:
+            fields['batch'].queryset = PatientBatch.objects.filter(
+                patient__pharmacy=request.user
+            )
+
+        # 建立後不允許把附件搬到別的 batch
+        if self.instance is not None:
+            fields['batch'].read_only = True
+
+        return fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        if request is None or request.query_params.get('include_images') != '1':
+            data.pop('image_base64', None)
+        return data
