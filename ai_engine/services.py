@@ -652,7 +652,14 @@ class HybridAIService:
         pii_error = None
         pii_rate_limited = True
 
+        # 附件審查同樣要有上限：2 個 model x 25 秒，加上解密與 OCR，
+        # 最壞會把上傳請求拖到逼近 gunicorn 的 120 秒。
+        deadline = time.monotonic() + AI_TOTAL_BUDGET_SECONDS
+
         for model_name in GROQ_MODEL_CHAIN:
+            remaining = deadline - time.monotonic()
+            if remaining <= 3:
+                raise _budget_exceeded()
             try:
                 response = self.groq_client.chat.completions.create(
                     model=model_name,
@@ -661,7 +668,7 @@ class HybridAIService:
                     response_format={"type": "json_object"},
                     max_completion_tokens=PII_MAX_COMPLETION_TOKENS,
                     reasoning_effort="low",
-                    timeout=GROQ_REQUEST_TIMEOUT,
+                    timeout=min(GROQ_REQUEST_TIMEOUT, max(3, int(remaining))),
                 )
                 response_text = response.choices[0].message.content
                 break
@@ -676,6 +683,8 @@ class HybridAIService:
                 log.error("PII check failed on %s: %s", model_name, pii_error)
 
         if not response_text:
+            if time.monotonic() >= deadline:
+                raise _budget_exceeded()
             # 打不到模型 ≠ 內容違規。原本一律回 is_safe=False 會讓使用者看到
             # 「你的附件不安全」，實際上只是暫時沒有額度。
             log.error("PII check unavailable: %s", pii_error)
