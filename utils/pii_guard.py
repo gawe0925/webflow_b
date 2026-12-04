@@ -3,10 +3,14 @@ import logging
 import requests
 from django.conf import settings
 from utils.crypto import decrypt_cryptojs_aes
-from ai_engine.services import HybridAIService
 
 import os
-from google.cloud import vision
+
+# 這裡刻意不在 module level import AI SDK：ai_engine.services 會連帶拉進
+# google-genai + openai + langsmith（實測 43 MB），而這個模組被
+# websterpak.services 在啟動時 import —— 放在最上面的話，每個 gunicorn
+# worker 連「查列表」都要背著整組 AI 套件。
+# Google Cloud Vision 同理，只在真的 OCR 時才載入（實測 16 MB）。
 
 log = logging.getLogger(__name__)
 
@@ -14,6 +18,7 @@ def extract_text_with_google_vision(image_bytes: bytes) -> str:
     """
     Extract text from image bytes using Google Cloud Vision official client and Service Account credentials.
     """
+    from google.cloud import vision  # lazy：只有真的 OCR 時才載入
     # 確保 Google SDK 能讀到你的 JSON 憑證檔案路徑
     # 請將 'gcp-credentials.json' 換成你實際下載並放在專案根目錄的金鑰檔名
     credentials_path = os.path.join(os.getcwd(), "gcp-credentials.json")
@@ -46,6 +51,10 @@ def process_secure_pending_text_pipeline(request, pending_text):
     """
     Secure pipeline: Decrypt -> OCR (Google Vision) -> PII Audit (LLM) -> Save/Block
     """
+    # lazy，但放在 try 外面：匯入失敗要往外爆，不能被下面那個 except 吃掉，
+    # 否則「套件沒裝」會被誤報成「內容含 PII」。
+    from ai_engine.services import HybridAIService
+
     try:
         ai_service = HybridAIService(request=request)
         ai_audit_result = ai_service.check_pii_content(pending_text)
@@ -64,6 +73,9 @@ def process_secure_image_attachment_pipeline(request, encrypted_base64_str):
     """
     Secure pipeline: Decrypt -> OCR (Google Vision) -> PII Audit (LLM) -> Save/Block
     """
+    # 同 text pipeline：匯入失敗要往外爆，不能被當成 PII 判定結果。
+    from ai_engine.services import HybridAIService
+
     try:
         # 1. Decrypt the incoming encrypted string from the frontend (AES-256 CBC)
         decrypted_base64_image = decrypt_cryptojs_aes(encrypted_base64_str)

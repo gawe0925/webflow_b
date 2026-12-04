@@ -3,6 +3,7 @@ import os
 import json
 import logging
 import re
+import time
 from google import genai
 from openai import OpenAI, APIStatusError
 from google.genai import types
@@ -46,6 +47,26 @@ GEMINI_REQUEST_TIMEOUT_MS = 25000
 
 # PII 檢查只需要一小段 JSON，給 512 已經很寬鬆。
 PII_MAX_COMPLETION_TOKENS = 512
+
+# 一題的總時間預算（秒）。單次呼叫的 timeout 乘上 model 數與輪數，理論上限可以到
+# 250 秒以上（25s x 2 model x 5 輪，再加 Gemini 每把 key 25s），但 gunicorn 的
+# --timeout 只有 120 秒 —— 超過就是 worker 被砍、使用者拿到 502。
+# 所以這裡畫一條整體的線，用完就主動放棄。
+AI_TOTAL_BUDGET_SECONDS = 45
+
+
+class AIBudgetExceeded(AIProviderError):
+    """整題超過時間預算，主動放棄，讓 web 請求早點結束（不要被 gunicorn 砍）。"""
+
+
+_BUDGET_MESSAGE = (
+    "Artie is taking too long right now. Please try again, or ask a shorter question."
+)
+
+
+def _budget_exceeded():
+    """同一段訊息重複四次會漂移，統一在這裡產生。"""
+    return AIBudgetExceeded(_BUDGET_MESSAGE)
 
 
 class _GroqRateLimited(Exception):
@@ -304,10 +325,16 @@ class HybridAIService:
         # 只有在「每一個 model 都是 429」時，才算額度用完。只要有任何一個是非
         # 429 的失敗，後面的錯誤訊息就不該說成用量爆掉。
         groq_rate_limited = True
+        deadline = time.monotonic() + AI_TOTAL_BUDGET_SECONDS
 
         for model_name in GROQ_MODEL_CHAIN:
+            if time.monotonic() >= deadline:
+                break
             try:
-                return self._ask_with_groq(model_name, prompt, pharmacy, staff, history)
+                return self._ask_with_groq(model_name, prompt, pharmacy, staff, history,
+                                           deadline=deadline)
+            except AIBudgetExceeded:
+                raise
             except _GroqRateLimited as e:
                 groq_error = str(e)
                 groq_retry_after = e.retry_after
@@ -322,6 +349,10 @@ class HybridAIService:
                 log.exception("%s — switching to next model.", groq_error)
 
         log.error("Every Groq model failed. Last Groq error: %s", groq_error)
+
+        # 預算用完就別再指望 Gemini（沒設 key 時下面會先丟「額度用完」，會蓋掉真正原因）
+        if time.monotonic() >= deadline:
+            raise _budget_exceeded()
 
         # --- 第二階段：Groq 失敗後，啟動 Gemini 多金鑰輪替備援 ---
         # 拿到你剛才寫的動態 Gemini key list
@@ -341,11 +372,16 @@ class HybridAIService:
         gemini_quota_exhausted = False
 
         for index, api_key in enumerate(gemini_keys):
+            remaining = deadline - time.monotonic()
+            if remaining <= 3:
+                raise _budget_exceeded()
             try:
                 # 1. 用當下的 api_key 初始化 Gemini Client
                 client = genai.Client(
                     api_key=api_key,
-                    http_options=types.HttpOptions(timeout=GEMINI_REQUEST_TIMEOUT_MS),
+                    http_options=types.HttpOptions(
+                        timeout=min(GEMINI_REQUEST_TIMEOUT_MS, max(3000, int(remaining * 1000))),
+                    ),
                 )
 
                 config = types.GenerateContentConfig(
@@ -374,6 +410,9 @@ class HybridAIService:
                 for _ in range(GEMINI_MAX_TURNS):
                     if not response.function_calls:
                         break
+                    # 每一輪都要重檢：client 的 timeout 是建立時算的，不會跟著縮短
+                    if time.monotonic() >= deadline:
+                        raise _budget_exceeded()
                     tool_responses = [
                         self._gemini_tool_response(function_call, pharmacy, staff)
                         for function_call in response.function_calls
@@ -386,6 +425,9 @@ class HybridAIService:
                     break
                 gemini_errors.append("Gemini returned an empty answer.")
 
+            except AIBudgetExceeded:
+                # 不能讓下面的 except Exception 把它吃掉變成「這把 key 失敗」
+                raise
             except APIError as gemini_e:
                 # 429 (rate limit) 與 402 (credits depleted) 都代表這把 Key 沒額度了
                 code = getattr(gemini_e, "code", None)
@@ -406,6 +448,9 @@ class HybridAIService:
         detail = " | ".join([groq_error] + gemini_errors[-2:])
         log.error("AI ask failed on every provider: %s", detail)
 
+        if time.monotonic() >= deadline:
+            raise _budget_exceeded()
+
         if groq_rate_limited or gemini_quota_exhausted:
             raise AIQuotaExceeded(
                 "Artie has hit the AI usage limit. Please wait about a minute and try again.",
@@ -416,7 +461,7 @@ class HybridAIService:
             "Artie could not reach the AI service just now. Please try again shortly."
         )
     
-    def _ask_with_groq(self, model_name, prompt, pharmacy, staff, history=None):
+    def _ask_with_groq(self, model_name, prompt, pharmacy, staff, history, deadline):
         """
         用單一個 model 把一題答完，答不出來就丟例外讓外層換 model。
 
@@ -441,7 +486,12 @@ class HybridAIService:
         tools = get_groq_tools_definition()
 
         for turn in range(1, GROQ_MAX_TURNS + 1):
-            response = self._groq_chat(model_name, messages, tools)
+            remaining = deadline - time.monotonic()
+            if remaining <= 3:
+                raise _budget_exceeded()
+            # 單輪不能超過整題剩下的時間，否則一輪就把預算吃光
+            call_timeout = min(GROQ_REQUEST_TIMEOUT, max(3, int(remaining)))
+            response = self._groq_chat(model_name, messages, tools, timeout=call_timeout)
             message = response.choices[0].message
 
             # 沒有 tool call 就代表它要講答案了
@@ -465,7 +515,7 @@ class HybridAIService:
             f"{model_name} used {GROQ_MAX_TURNS} tool turns without a final answer."
         )
 
-    def _groq_chat(self, model_name, messages, tools):
+    def _groq_chat(self, model_name, messages, tools, timeout=GROQ_REQUEST_TIMEOUT):
         """單次呼叫 Groq：把 HTTP 錯誤轉成內部例外，並記錄 prompt cache 命中量。"""
         try:
             # 用 with_raw_response 才拿得到 x-ratelimit-* 標頭（剩餘額度）；
@@ -474,7 +524,7 @@ class HybridAIService:
                 model=model_name,
                 max_completion_tokens=GROQ_MAX_COMPLETION_TOKENS,
                 reasoning_effort="low",
-                timeout=GROQ_REQUEST_TIMEOUT,
+                timeout=timeout,
                 messages=messages,
                 tools=tools,
                 temperature=0.2,
@@ -602,7 +652,14 @@ class HybridAIService:
         pii_error = None
         pii_rate_limited = True
 
+        # 附件審查同樣要有上限：2 個 model x 25 秒，加上解密與 OCR，
+        # 最壞會把上傳請求拖到逼近 gunicorn 的 120 秒。
+        deadline = time.monotonic() + AI_TOTAL_BUDGET_SECONDS
+
         for model_name in GROQ_MODEL_CHAIN:
+            remaining = deadline - time.monotonic()
+            if remaining <= 3:
+                raise _budget_exceeded()
             try:
                 response = self.groq_client.chat.completions.create(
                     model=model_name,
@@ -611,7 +668,7 @@ class HybridAIService:
                     response_format={"type": "json_object"},
                     max_completion_tokens=PII_MAX_COMPLETION_TOKENS,
                     reasoning_effort="low",
-                    timeout=GROQ_REQUEST_TIMEOUT,
+                    timeout=min(GROQ_REQUEST_TIMEOUT, max(3, int(remaining))),
                 )
                 response_text = response.choices[0].message.content
                 break
@@ -626,6 +683,8 @@ class HybridAIService:
                 log.error("PII check failed on %s: %s", model_name, pii_error)
 
         if not response_text:
+            if time.monotonic() >= deadline:
+                raise _budget_exceeded()
             # 打不到模型 ≠ 內容違規。原本一律回 is_safe=False 會讓使用者看到
             # 「你的附件不安全」，實際上只是暫時沒有額度。
             log.error("PII check unavailable: %s", pii_error)
