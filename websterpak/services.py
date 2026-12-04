@@ -14,6 +14,8 @@ from django.core import signing
 import time
 from django.core.exceptions import PermissionDenied
 from .tasks import async_create_attachment_task
+import secrets
+from django.core.cache import cache
 
 log = logging.getLogger(__name__)
 
@@ -72,22 +74,20 @@ def valid_manage_staff_request(request, validated_data=None):
     return pharmacy, user
     
 def valid_manage_request(request):
-    log.debug("valid_manage_request begin")
-    pharmacy = request.pharmacy
-    user = request.staff
-    
-    if pharmacy.is_staff:
-        return (pharmacy, user)
-    
-    if not user:
+    pharmacy = getattr(request, 'pharmacy', None)
+    user = getattr(request, 'staff', None)
+
+    if pharmacy is None:
+        raise PermissionDenied("Unauthorized: pharmacy authentication is missing.")
+
+    # superuser 保留舊行為，但不可再讓 None.is_staff 炸 500
+    if user is None and not pharmacy.is_staff:
         raise PermissionDenied("Unauthorized: Staff token is missing or invalid.")
 
-    if not pharmacy.has_authorized:
-        log.error("Pharmacy license unauthorized")
+    if not pharmacy.has_authorized and not pharmacy.is_staff:
         raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
-    
-    if not (user and user.role in PATIENT_MANAGE_ROLE):
-        log.error("requested_user unauthorized")
+
+    if user is not None and not pharmacy.is_staff and user.role not in PATIENT_MANAGE_ROLE:
         raise serializers.ValidationError({"requested_user": "Unauthorized"})
 
     return pharmacy, user
@@ -98,10 +98,14 @@ def valid_manage_patient_request(request, validated_data=None, instance=None):
 
     valid_payment_status = [PatientBatch.PaymentStatus.UNPAID, PatientBatch.PaymentStatus.PAID]
 
+    new_payment_status = None
+    curr_payment_status = None
+
     if validated_data:
         new_payment_status = validated_data.get('payment_status')
     if instance:
-        curr_payment_status = instance.payment_status
+        # instance 可能是 Patient（沒有 payment_status）或 PatientBatch，Patient 時視為 None
+        curr_payment_status = getattr(instance, 'payment_status', None)
 
     controlled_fields = [
         'patient', 'week_supply', 'notes', 'cycle_week', 'start_date', 'status', 
@@ -119,24 +123,143 @@ def valid_manage_patient_request(request, validated_data=None, instance=None):
     log.debug("valid_manage_patient_request end")
     return pharmacy, user
 
-def valid_upload_request(request, validated_data=None):
+def valid_manage_request(request):
+    pharmacy = getattr(request, 'pharmacy', None)
+    user = getattr(request, 'staff', None)
 
+    if pharmacy is None:
+        raise PermissionDenied("Unauthorized: pharmacy authentication is missing.")
+
+    # superuser 保留舊行為，但不可再讓 None.is_staff 炸 500
+    if user is None and not pharmacy.is_staff:
+        raise PermissionDenied("Unauthorized: Staff token is missing or invalid.")
+
+    if not pharmacy.has_authorized and not pharmacy.is_staff:
+        raise serializers.ValidationError({"Pharmacy License": "Unauthorized"})
+
+    if user is not None and not pharmacy.is_staff and user.role not in PATIENT_MANAGE_ROLE:
+        raise serializers.ValidationError({"requested_user": "Unauthorized"})
+
+    return pharmacy, user
+
+def valid_upload_request(request, validated_data=None):
     pharmacy, staff = valid_manage_request(request)
 
+    if staff is None:
+        raise PermissionDenied("Unauthorized: a staff token is required to upload.")
+
     has_base64 = bool(validated_data.get('image_base64'))
-
     if not has_base64:
-        raise serializers.ValidationError({
-            "image_base64": "'image_base64' must be provided."
-        })
+        raise serializers.ValidationError(
+            {"image_base64": "'image_base64' must be provided."}
+        )
 
-    if has_base64 and staff.role not in CAN_UPLOAD_BASE64_IMG:
+    if staff.role not in CAN_UPLOAD_BASE64_IMG:
         log.warning(f"Staff {staff.id} ({staff.role}) unauthorized for base64 upload")
-        raise serializers.ValidationError({
-            "image_base64": "Your role is not authorized to upload encrypted attachments."
-        })
-    
+        raise serializers.ValidationError(
+            {"image_base64": "Your role is not authorized to upload encrypted attachments."}
+        )
+
+    batch = validated_data.get('batch')
+    if batch is None or batch.patient.pharmacy_id != pharmacy.id:
+        raise PermissionDenied("Unauthorized: batch does not belong to this pharmacy.")
+
     return (pharmacy, staff)
+
+# ============== verify_upload_token ===============
+UPLOAD_TOKEN_SALT = "websterpak.attach.upload"
+UPLOAD_TOKEN_TTL = 300            # 5 分鐘
+MAX_UPLOADS_PER_TOKEN = 10        # 同一條 QR 連結最多上傳張數
+MAX_ATTACHMENTS_PER_BATCH = 30    # 單一 batch 附件上限
+MAX_IMAGE_BASE64_CHARS = 8_000_000
+
+
+def issue_upload_token(pharmacy, staff, batch):
+    """只可由已通過 JWT + X-Staff-Token 的請求呼叫（views.upload_token）。"""
+    if not pharmacy or not staff or not staff.is_active:
+        raise PermissionDenied("Unauthorized: staff token is missing or invalid.")
+    if staff.pharmacy_id != pharmacy.id:
+        raise PermissionDenied("Unauthorized: staff does not belong to this pharmacy.")
+    if staff.role not in CAN_UPLOAD_BASE64_IMG:
+        raise PermissionDenied("Your role is not authorized to upload attachments.")
+    if batch.patient.pharmacy_id != pharmacy.id:
+        raise PermissionDenied("Unauthorized: batch does not belong to this pharmacy.")
+
+    now = int(time.time())
+    token = signing.dumps(
+        {
+            "b": batch.id,                  # 綁 batch
+            "p": pharmacy.id,               # 綁藥局
+            "s": staff.id,                  # 綁簽發者 → 公開上傳時反查Staff
+            "exp": now + UPLOAD_TOKEN_TTL,
+            "jti": secrets.token_urlsafe(16),
+        },
+        salt=UPLOAD_TOKEN_SALT,
+    )
+    return {"token": token, "expires_in": UPLOAD_TOKEN_TTL}
+
+
+def verify_upload_token(token, batch_id):
+    """公開上傳唯一的信任來源：簽章驗證 + DB 反查出來的 Staff。"""
+    if not token:
+        raise PermissionDenied("Missing upload token.")
+
+    try:
+        payload = signing.loads(
+            str(token), salt=UPLOAD_TOKEN_SALT, max_age=UPLOAD_TOKEN_TTL
+        )
+    except Exception:
+        # BadSignature / SignatureExpired / 格式錯誤一律 403，不揭露細節
+        raise PermissionDenied("Invalid or expired upload token.")
+
+    # token 只能用在它被簽發的那個 batch
+    if str(payload.get("b")) != str(batch_id):
+        raise PermissionDenied("Upload token does not match this batch.")
+
+    pharmacy = Pharmacy.objects.filter(id=payload.get("p")).first()
+    if pharmacy is None:
+        raise PermissionDenied("Upload token is no longer valid.")
+
+    staff = Staff.objects.filter(
+        id=payload.get("s"),
+        pharmacy=pharmacy,
+        is_active=True,
+    ).first()
+    if staff is None:
+        raise PermissionDenied("The staff that issued this link is inactive.")
+    if staff.role not in CAN_UPLOAD_BASE64_IMG:
+        raise PermissionDenied("This staff role is not allowed to upload attachments.")
+
+    batch = (
+        PatientBatch.objects
+        .filter(id=batch_id, patient__pharmacy=pharmacy)
+        .select_related('patient')
+        .first()
+    )
+    if batch is None:
+        raise PermissionDenied("Upload token does not match this batch.")
+
+    # 手機可以連拍，所以不做「一次性」，改用張數上限
+    jti = payload.get("jti")
+    if not jti:
+        raise PermissionDenied("Invalid upload token.")
+
+    key = f"attach_upload_count:{jti}"
+    if cache.add(key, 1, timeout=UPLOAD_TOKEN_TTL + 60):
+        used = 1
+    else:
+        try:
+            used = cache.incr(key)
+        except ValueError:
+            used = MAX_UPLOADS_PER_TOKEN + 1
+    if used > MAX_UPLOADS_PER_TOKEN:
+        raise PermissionDenied("This upload link has reached its upload limit.")
+
+    if BatchAttachment.objects.filter(batch=batch).count() >= MAX_ATTACHMENTS_PER_BATCH:
+        raise PermissionDenied("This batch already has the maximum number of attachments.")
+
+    return batch, pharmacy, staff
+# ============== verify_upload_token ===============
     
 # ========================== Validate process =========================
 
@@ -562,6 +685,129 @@ def sync_packs(batch, packs_data):
 
     batch.packs.exclude(id__in=kept_ids).delete()   # kept_ids 為空時等於全刪
 
+# ========================== Archive / Rollover ==========================
+BATCH_ROLLOVER_STAFF_ROLES = {Staff.Role.MANAGER, Staff.Role.ADMIN}
+
+
+def is_batch_rollover_eligible(batch) -> bool:
+    """Collected + (account payment or fully paid), and not already rolled over."""
+    if batch.status != PatientBatch.Status.COLLECTED:
+        return False
+    if batch.has_new_batch or batch.archived_at is not None:
+        return False
+    if batch.is_account_payment:
+        return True
+    return batch.payment_status == PatientBatch.PaymentStatus.PAID
+
+
+def get_next_batch_start_date(batch):
+    """Next cycle starts one week after the last pack of the current batch."""
+    pack_dates = [p.start_date for p in batch.packs.all() if p.start_date]
+    if pack_dates:
+        return max(pack_dates) + timedelta(days=7)
+    if batch.start_date:
+        return batch.start_date + timedelta(days=7 * max(batch.week_supply or 1, 1))
+    return None
+
+
+def archive_batch_and_create_next(batch_id, staff=None):
+    """
+    Atomically archive one batch and create its next-cycle TODO batch.
+
+    Safe to call from a view or a scheduled task: the row is locked with
+    select_for_update() and has_new_batch is re-checked inside the transaction,
+    so a concurrent or repeated call cannot create two next batches.
+    Returns (archived_batch, new_batch).
+    """
+    with transaction.atomic():
+        try:
+            batch = (
+                PatientBatch.objects.select_for_update()
+                .select_related('patient')
+                .prefetch_related('packs')
+                .get(pk=batch_id)
+            )
+        except PatientBatch.DoesNotExist:
+            raise serializers.ValidationError({"batch": "Batch not found."})
+
+        # Re-check under the row lock (schedule + manual click can race).
+        if batch.has_new_batch or batch.status == PatientBatch.Status.ARCHIVED:
+            raise serializers.ValidationError(
+                {"batch": "This batch has already been archived and rolled over."}
+            )
+
+        if not is_batch_rollover_eligible(batch):
+            raise serializers.ValidationError(
+                {"batch": "Only collected batches that are fully paid can be archived."}
+            )
+
+        next_start_date = get_next_batch_start_date(batch)
+
+        if next_start_date and PatientBatch.objects.filter(
+            patient=batch.patient,
+            start_date=next_start_date,
+        ).exclude(status=PatientBatch.Status.ARCHIVED).exists():
+            raise serializers.ValidationError(
+                {"batch": "A next batch for this patient already exists."}
+            )
+
+        new_batch = PatientBatch(
+            patient=batch.patient,
+            week_supply=batch.week_supply,
+            notes=batch.notes,
+            cycle_week=batch.cycle_week,          # or get_cycle_week_from_date(next_start_date) if yours is date-driven
+            start_date=next_start_date,
+            status=PatientBatch.Status.TODO,
+            after_reject_status=PatientBatch.AfterRejectStatus.NONE,
+            rejection_reason=None,
+            is_account_payment=batch.is_account_payment,
+            payment_status=PatientBatch.PaymentStatus.UNPAID,
+            has_invoice=False,
+            has_reminder=False,
+            last_modified_by=staff,
+            checked_by=None,
+            checked_at=None,
+            collected_at=None,
+            paid_at=None,
+            has_new_batch=False,
+            archived_at=None,
+        )
+        if staff is not None:
+            new_batch._history_user = staff
+        new_batch.save()
+
+        pack_count = batch.packs.count() or (batch.week_supply or 1)
+        packs = []
+        for num in range(1, int(pack_count) + 1):
+            pack_start = (
+                next_start_date + timedelta(days=7 * (num - 1))
+                if next_start_date else None
+            )
+            packs.append(Pack(
+                batch=new_batch,
+                pack_number=num,
+                start_date=pack_start,
+                is_packed=False,
+            ))
+        Pack.objects.bulk_create(packs)
+
+        batch.status = PatientBatch.Status.ARCHIVED
+        batch.has_new_batch = True
+        batch.archived_at = timezone.now()
+        if staff is not None:
+            batch.last_modified_by = staff
+            batch._history_user = staff
+        batch.save(update_fields=[
+            'status', 'has_new_batch', 'archived_at',
+            'last_modified_by', 'updated_at',
+        ])
+
+        log.info(
+            f"Batch {batch.id} archived by {staff or 'system'}; "
+            f"new batch {new_batch.id} created with {len(packs)} packs"
+        )
+        return batch, new_batch
+
 def update_patient_batch(instance, validated_data, request):
     log.debug(f"update_patient start - instance ID: {instance.id}, Patient Code: {instance.patient.patient_code}")
     log.debug("update_patient_batch - validate request data/authorization")
@@ -579,7 +825,7 @@ def update_patient_batch(instance, validated_data, request):
                 log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
 
                 raise serializers.ValidationError({
-                    "note": f"Content failed security inspection: {reason}"
+                    "notes": f"Content failed security inspection: {reason}"
                 })
 
         except serializers.ValidationError:
@@ -587,7 +833,7 @@ def update_patient_batch(instance, validated_data, request):
 
         except Exception as e:
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
-            raise serializers.ValidationError({"note": "Invalid or corrupted encrypted payload."})
+            raise serializers.ValidationError({"notes": "Invalid or corrupted encrypted payload."})
         
     checked_by = validated_data.get('checked_by')
     if checked_by is not None and checked_by.pharmacy != pharmacy:
@@ -852,28 +1098,42 @@ def create_batch_attachment(validated_data, staff, attachment):
 
 # ========================== View Services =========================
 # ========================== BatchAttachmentVIewSet =========================
-def create_celery_tasks(request, validated_data):
-    pharmacy, staff = valid_upload_request(request, validated_data)
-        
-    # batch instance
+def create_celery_tasks(pharmacy, staff, validated_data):
+    """電腦端（JWT）與手機 QR（簽章 token）共用；staff 一律必填。"""
+    if not pharmacy or not staff or not staff.is_active or staff.pharmacy_id != pharmacy.id:
+        raise PermissionDenied("Unauthorized: a valid staff identity is required.")
+
+    if staff.role not in CAN_UPLOAD_BASE64_IMG:
+        raise serializers.ValidationError(
+            {"image_base64": "Your role is not authorized to upload encrypted attachments."}
+        )
+
+    image_base64 = validated_data.get('image_base64')
+    if not image_base64:
+        raise serializers.ValidationError(
+            {"image_base64": "'image_base64' must be provided."}
+        )
+    if len(image_base64) > MAX_IMAGE_BASE64_CHARS:
+        raise serializers.ValidationError({"image_base64": "Image payload is too large."})
+
     batch = validated_data.pop('batch')
+    if batch.patient.pharmacy_id != pharmacy.id:
+        raise PermissionDenied("Unauthorized: batch does not belong to this pharmacy.")
+
     attachment = BatchAttachment.objects.create(
         batch=batch,
         uploaded_by=staff,
-        celery_status=BatchAttachment.Status.PENDING
+        celery_status=BatchAttachment.Status.PENDING,
     )
 
     task = async_create_attachment_task.delay(
         validated_data=validated_data,
         pharmacy_id=pharmacy.id,
         staff_id=staff.id,
-        attachment_id=attachment.id
+        attachment_id=attachment.id,
+        batch_id=batch.id,          # ← 明確傳，task 不再 pop
     )
 
-    if hasattr(attachment, '_history_user'):
-        attachment._history_user = staff
-
     attachment.celery_task_id = task.id
-    attachment.save()
-
+    attachment.save(update_fields=['celery_task_id'])
     return task.id
