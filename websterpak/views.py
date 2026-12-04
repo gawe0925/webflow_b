@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework_simplejwt.authentication import JWTAuthentication
@@ -25,6 +27,8 @@ from .tasks import async_create_attachment_task
 from .models import *
 from .serializers import *
 
+log = logging.getLogger(__name__)
+
 
 class PharmacyVIewSet(ModelViewSet):
     queryset = Pharmacy.objects.prefetch_related('staffs', 'patients').all()
@@ -36,6 +40,8 @@ class StaffVIewSet(ModelViewSet):
     serializer_class = StaffSerializer
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
+    # 只有 staff_code_login 那個 action 掛了 ScopedRateThrottle，scope 由此指定
+    throttle_scope = 'staff_login'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -54,7 +60,12 @@ class StaffVIewSet(ModelViewSet):
         # 如果是其他身分，預設防禦性回傳空或依需求調整
         return Staff.objects.none()
 
-    @action(detail=False, methods=['post'], url_path='staff_code_login')
+    @action(
+        detail=False,
+        methods=['post'],
+        url_path='staff_code_login',
+        throttle_classes=[ScopedRateThrottle],
+    )
     def staff_code_login(self, request):
         staff_code = request.data.get('staff_code')
         pin = request.data.get('pin')
@@ -79,10 +90,19 @@ class StaffVIewSet(ModelViewSet):
                 "staff_token": staff_token
             }, status=status.HTTP_200_OK)
 
-        except ValidationError as e:
-            return Response({"detail": e.messages[0] if hasattr(e, 'messages') else str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
-            return Response({"detail": "An unexpected error occurred."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except DRFValidationError as e:
+            # 真正的失敗原因（代號不存在 / PIN 錯）只寫 server log，
+            # 回瀏覽器的一律同一句，否則可以拿來列舉有效的員工代號。
+            log.info('staff login rejected (pharmacy=%s): %s',
+                     getattr(pharmacy, 'id', None), e.detail)
+            return Response({"detail": "Staff code or PIN is incorrect."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        except Exception:
+            log.exception('staff login failed unexpectedly (pharmacy=%s)',
+                          getattr(pharmacy, 'id', None))
+            return Response({"detail": "An unexpected error occurred."},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class PatientVIewSet(ModelViewSet):
