@@ -140,6 +140,14 @@ class PatientBatchVIewSet(ModelViewSet):
         if cycle_week:
             queryset = queryset.filter(cycle_week=cycle_week)
 
+        # 病人詳情只需要這個人的期別；沒這個 filter 的話前端是抓全部 batch
+        # （含封存）再自己過濾，資料一多就是整份 100 KB 起跳。
+        patient_id = self.request.query_params.get('patient')
+        if patient_id:
+            if not str(patient_id).isdigit():
+                return queryset.none()
+            queryset = queryset.filter(patient_id=patient_id)
+
         return queryset
     
     def get_serializer_context(self):
