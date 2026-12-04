@@ -10,6 +10,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# collectstatic 產物（Render build 時重新產生）
+staticfiles/
+
 # 本地資料庫與環境變數檔
 *.sqlite3
 .env

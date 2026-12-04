@@ -11,6 +11,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+
+import dj_database_url
 from dotenv import load_dotenv
 
 # 載入 .env
@@ -22,16 +24,39 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def env_list(name, default=''):
+    """把 DJANGO_ALLOWED_HOSTS=a,b,c 這種逗號分隔的環境變數拆成 list。"""
+    raw = os.getenv(name, default) or ''
+    return [item.strip() for item in raw.split(',') if item.strip()]
+
+
+def env_bool(name, default=False):
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-(!w%1z!3@mf8s63wr1j0+m3b1cix0t&t72&z3+yhr!zaj-eq9#'
-ATTACHMENT_ENCRYPTION_KEY = "ba88b74969b3ede66a4575ebe140e697270a0016ba090b32a62cfedc1b32e590"
+SECRET_KEY = os.getenv(
+    'DJANGO_SECRET_KEY',
+    'django-insecure-(!w%1z!3@mf8s63wr1j0+m3b1cix0t&t72&z3+yhr!zaj-eq9#',
+)
+ATTACHMENT_ENCRYPTION_KEY = os.getenv(
+    'ATTACHMENT_ENCRYPTION_KEY',
+    "ba88b74969b3ede66a4575ebe140e697270a0016ba090b32a62cfedc1b32e590",
+)
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# 本機預設 True；Render 上要設 DJANGO_DEBUG=False。
+DEBUG = env_bool('DJANGO_DEBUG', True)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
+# Render 會自動注入服務網域，不用每次改環境變數
+if os.getenv('RENDER_EXTERNAL_HOSTNAME'):
+    ALLOWED_HOSTS.append(os.environ['RENDER_EXTERNAL_HOSTNAME'])
 
 
 # Application definition
@@ -58,6 +83,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    # 正式環境沒有 nginx 幫忙送靜態檔，交給 WhiteNoise
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -70,9 +97,12 @@ MIDDLEWARE = [
     'simple_history.middleware.HistoryRequestMiddleware',
 ]
 
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-]
+CORS_ALLOWED_ORIGINS = env_list(
+    'DJANGO_CORS_ALLOWED_ORIGINS',
+    'http://localhost:5173',
+)
+
+CSRF_TRUSTED_ORIGINS = env_list('DJANGO_CSRF_TRUSTED_ORIGINS')
 
 from corsheaders.defaults import default_headers
 
@@ -149,6 +179,16 @@ DATABASES = {
     }
 }
 
+# 有 DATABASE_URL（Supabase Postgres）就用它；本機沒設就維持 sqlite。
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+if DATABASE_URL:
+    DATABASES['default'] = dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=600,
+        conn_health_checks=True,
+        ssl_require=True,
+    )
+
 # Replace the default user model with your custom model
 AUTH_USER_MODEL = 'websterpak.Pharmacy'
 
@@ -187,6 +227,11 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+# collectstatic 的輸出位置，WhiteNoise 從這裡送檔
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# Render 在前面做 TLS 終止，Django 要靠這標頭才知道原始請求是 https
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Email
