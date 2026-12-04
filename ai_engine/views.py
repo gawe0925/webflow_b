@@ -3,8 +3,6 @@ import logging
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from google.genai.errors import APIError
-from .services import AIProviderError, AIQuotaExceeded, HybridAIService
 from .tools import CAN_VIEW_ROLE
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
@@ -63,6 +61,12 @@ class AskAIView(APIView):
             return Response({'error': 'A valid staff token is required.'}, status=403)
         if staff.role not in CAN_VIEW_ROLE:
             return Response({'error': 'Your role is not allowed to use the AI assistant.'}, status=403)
+
+        # 這些只在真的呼叫 AI 時才需要。ai_engine.urls 會在啟動時 import 這個
+        # view，所以放在 module level 等於每個 gunicorn worker 一啟動就背著整組
+        # AI SDK（實測 43 MB）。放在這裡，只有真的問問題時才載入。
+        from google.genai.errors import APIError
+        from .services import AIProviderError, AIQuotaExceeded, HybridAIService
         
         try:
             prompt = request.data.get('prompt', '')
