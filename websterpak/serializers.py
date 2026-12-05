@@ -151,6 +151,10 @@ class PatientBatchSerializer(serializers.ModelSerializer):
         return super().validate(attrs)
 
     def get_recent_histories(self, obj):
+        # 清單頁每一列都查歷史 = 每列一條 SQL，而前端從沒讀過這個欄位。
+        # 只有明示 ?with_history=1 才算（見 PatientBatchVIewSet.get_serializer_context）。
+        if not self.context.get('include_history'):
+            return []
         return HistoricalBatchSerializer(services.recent_histories(obj), many=True).data
     
     def get_last_modified_by_name(self, obj):

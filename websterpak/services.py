@@ -1004,13 +1004,16 @@ def delete_pack_and_reorder(instance, request):
 
 # ============================ History ============================
 def recent_histories(obj):
-    all_histories = list(obj.history.all())
-
-    if len(all_histories) <= 1:
-        log.debug(f"{obj}'s history less than 3")
-        return []
+    # 原本是 list(obj.history.all()) 再切 [1:4]：等於把該 batch 整份歷史
+    # （實測單筆最多 366 列）全載進記憶體只為了留 3 筆。改成 DB 端 LIMIT/OFFSET，
+    # 並 join history_user，避免每一列歷史再查一次 staff。
+    histories = (
+        obj.history
+        .select_related('history_user')
+        .order_by('-history_date', '-history_id')[1:4]
+    )
     log.debug("return 3 histories")
-    return all_histories[1:4]
+    return list(histories)
 
 # ========================== Create Batch Attachment =========================
 def create_batch_attachment(validated_data, staff, attachment):
