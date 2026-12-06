@@ -1017,7 +1017,7 @@ def recent_histories(obj):
 
 # ========================== Create Batch Attachment =========================
 def create_batch_attachment(validated_data, staff, attachment):
-    attachment.update(celery_status=attachment.Status.PROCESSING)
+    attachment.update(celery_status=BatchAttachment.Status.PROCESSING)
 
     note = validated_data.get('note')
     if note:
@@ -1029,7 +1029,7 @@ def create_batch_attachment(validated_data, staff, attachment):
                 log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
 
                 attachment.update(
-                    celery_status = attachment.Status.FAILURE,
+                    celery_status = BatchAttachment.Status.FAILURE,
                     error_message = f"Content failed security inspection: {reason}"
                 )
 
@@ -1045,7 +1045,7 @@ def create_batch_attachment(validated_data, staff, attachment):
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
 
             attachment.update(
-                celery_status = attachment.Status.FAILURE,
+                celery_status = BatchAttachment.Status.FAILURE,
                 error_message = err_msg
             )
 
@@ -1056,15 +1056,16 @@ def create_batch_attachment(validated_data, staff, attachment):
     if image_base64:
         image_base64 = image_base64.split(";base64,")[1]
         try:
-            decrypted_raw = decrypt_cryptojs_aes(image_base64, settings.ATTACHMENT_ENCRYPTION_KEY)
-            check_result = process_secure_image_attachment_pipeline(None, decrypted_raw)
+            # The pipeline decrypts the payload itself; passing pre-decrypted text here
+            # made it decrypt twice and fail with "Invalid CryptoJS AES header".
+            check_result = process_secure_image_attachment_pipeline(None, image_base64)
 
             if check_result is not True:
                 reason = check_result.get("reason", "Detected sensitive or prohibited PII content.")
                 log.warning(f"PII Check Failed for Staff {staff.id}: {reason}")
                 
                 attachment.update(
-                    celery_status = attachment.Status.FAILURE,
+                    celery_status = BatchAttachment.Status.FAILURE,
                     error_message = f"Content failed security inspection: {reason}"
                 )
 
@@ -1080,7 +1081,7 @@ def create_batch_attachment(validated_data, staff, attachment):
             log.error(f"Attachment decryption failed for Staff {staff.id}: {str(e)}")
 
             attachment.update(
-                celery_status = attachment.Status.FAILURE,
+                celery_status = BatchAttachment.Status.FAILURE,
                 error_message = err_msg
             )
 
