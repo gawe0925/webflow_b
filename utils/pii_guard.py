@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import requests
 from django.conf import settings
@@ -19,14 +20,20 @@ def extract_text_with_google_vision(image_bytes: bytes) -> str:
     Extract text from image bytes using Google Cloud Vision official client and Service Account credentials.
     """
     from google.cloud import vision  # lazy：只有真的 OCR 時才載入
-    # 確保 Google SDK 能讀到你的 JSON 憑證檔案路徑
-    # 請將 'gcp-credentials.json' 換成你實際下載並放在專案根目錄的金鑰檔名
-    credentials_path = os.path.join(os.getcwd(), "gcp-credentials.json")
-    if os.path.exists(credentials_path):
-        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = credentials_path
 
-    # 初始化官方 Vision 客戶端（會自動載入憑證）
-    client = vision.ImageAnnotatorClient()
+    # 憑證來源，優先序：
+    #   1. GCP_CREDENTIALS_JSON：整個 JSON 放在環境變數（Render 最省事）
+    #   2. GOOGLE_APPLICATION_CREDENTIALS：指向檔案（Render Secret File）
+    #   3. 專案根目錄的 gcp-credentials.json：僅本機開發用，已列入 .gitignore
+    credentials_json = os.getenv("GCP_CREDENTIALS_JSON")
+    if credentials_json:
+        client = vision.ImageAnnotatorClient.from_service_account_info(json.loads(credentials_json))
+    else:
+        credentials_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS") or os.path.join(os.getcwd(), "gcp-credentials.json")
+        if os.path.exists(credentials_path):
+            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = credentials_path
+        # 初始化官方 Vision 客戶端（會自動載入憑證）
+        client = vision.ImageAnnotatorClient()
     
     image = vision.Image(content=image_bytes)
     

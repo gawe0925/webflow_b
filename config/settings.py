@@ -266,10 +266,11 @@ import os
 # 確保讀得到這兩個設定
 GOOGLE_API_KEY = os.getenv('GEMINI_API_KEY', '')
 
-# 如果你有把 JSON 憑證放在根目錄，也可以直接指定給 Google SDK 讀取
-CREDENTIALS_PATH = os.path.join(BASE_DIR, 'gcp-credentials.json')
-if os.path.exists(CREDENTIALS_PATH):
-    os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = CREDENTIALS_PATH
+# 憑證不進 repo：正式環境由環境變數提供（Render Secret File 或 GCP_CREDENTIALS_JSON），
+# 只有本機開發才回退到根目錄的 gcp-credentials.json（該檔已列入 .gitignore）。
+CREDENTIALS_PATH = os.getenv('GOOGLE_APPLICATION_CREDENTIALS') or os.path.join(BASE_DIR, 'gcp-credentials.json')
+if not os.getenv('GOOGLE_APPLICATION_CREDENTIALS') and os.path.exists(CREDENTIALS_PATH):
+    os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = CREDENTIALS_PATH
 # ========== 測試用 ==========
 
 

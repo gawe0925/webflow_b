@@ -24,3 +24,6 @@ staticfiles/
 # 匯入 Supabase 用的 dump/備份（含病患資料與密碼雜湊）
 _migration/
 
+
+# GCP service account 金鑰（曾誤入 git，現在只由環境變數提供）
+gcp-credentials.json
