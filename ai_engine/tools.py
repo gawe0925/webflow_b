@@ -256,7 +256,7 @@ def search_websterpaks(
             "patient_is_active": batch.patient.is_active,
             "patient_has_pak_fee": batch.patient.has_pak_fee,
         }
-        for batch in queryset[:25]
+        for batch in queryset[:10]
     ]
     
     return {
@@ -306,7 +306,7 @@ def search_patients(
             "has_pak_fee": row["has_pak_fee"],
             "is_active": row["is_active"],
         }
-        for row in queryset.values('id', 'patient_code', 'has_pak_fee', 'is_active')[:25]
+        for row in queryset.values('id', 'patient_code', 'has_pak_fee', 'is_active')[:10]
     ]
 
     return {
@@ -372,7 +372,7 @@ def search_packs(
                 if pack.batch.start_date < today else 0
             ),
         }
-        for pack in queryset[:25]
+        for pack in queryset[:10]
     ]
 
     return {

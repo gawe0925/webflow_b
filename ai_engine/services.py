@@ -34,24 +34,31 @@ class AIProviderError(Exception):
 GROQ_MODEL_CHAIN = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
 
 # 一題最多允許幾輪 tool call。用 for 寫死上限，結構上不可能無限迴圈。
-GROQ_MAX_TURNS = 5
+GROQ_MAX_TURNS = 3
 
 # 單次呼叫的輸出上限與 timeout。600 裝不下 25 列的清單答案（約 1,100
 # tokens），會變成答案被切一半；1,200 足以覆蓋一頁清單又不至於吃掉整個 TPM。
 GROQ_MAX_COMPLETION_TOKENS = 1200
+
+# 單次呼叫的等待上限（秒）。正常第一輪 1.5 秒內就有回應、兩輪的查詢題約 3.5
+# 秒，25 秒只是「這一把 key／這個 model 真的掛掉」的保險。砍到 12 秒會讓清單題
+# 明明快寫完卻被切掉，而前端現在有停止鈕可以隨時中斷，不必靠 timeout 收尾。
 GROQ_REQUEST_TIMEOUT = 25
 
 # Gemini 備援：輪數寫死，避免 function_call 互相踢皮球時無限迴圈。
-GEMINI_MAX_TURNS = 3
-GEMINI_REQUEST_TIMEOUT_MS = 25000
+GEMINI_MAX_TURNS = 2
+
+# 每把 key 的等待上限（毫秒，注意單位跟上面的秒不同）。原本 25 秒是「使用者
+# 感覺要等半分鐘」的主因：Groq 429 → 掉進 Gemini → 乾等 25 秒。
+GEMINI_REQUEST_TIMEOUT_MS = 8000
 
 # PII 檢查只需要一小段 JSON，給 512 已經很寬鬆。
 PII_MAX_COMPLETION_TOKENS = 512
 
-# 一題的總時間預算（秒）。單次呼叫的 timeout 乘上 model 數與輪數，理論上限可以到
-# 250 秒以上（25s x 2 model x 5 輪，再加 Gemini 每把 key 25s），但 gunicorn 的
-# --timeout 只有 120 秒 —— 超過就是 worker 被砍、使用者拿到 502。
-# 所以這裡畫一條整體的線，用完就主動放棄。
+# 一題的總時間預算（秒）。使用者嫌慢的根因不是這個數字，而是「卡住時既看不到
+# 進度、也不能做別的事」—— 前端有停止鈕，隨時可以把選擇權拿回來，所以這裡留寬
+# 一點，讓真的需要查資料的長題目跑得完。gunicorn 的 --timeout 只有 120 秒，45 秒
+# 仍留有安全邊際（原本 20 秒會把長答案硬生生砍斷）。
 AI_TOTAL_BUDGET_SECONDS = 45
 
 
@@ -67,6 +74,42 @@ _BUDGET_MESSAGE = (
 def _budget_exceeded():
     """同一段訊息重複四次會漂移，統一在這裡產生。"""
     return AIBudgetExceeded(_BUDGET_MESSAGE)
+
+
+def _build_groq_messages(prompt, history):
+    """
+    固定前綴 (system) 才吃得到 Groq 的 prompt cache；history 是使用者這一輪
+    對話的上下文，長度由 views 那一層先截好。
+
+    非串流與串流兩條路徑共用，避免兩邊的訊息組裝慢慢分岔。
+    """
+    turns = list(history or [])
+    if (
+        turns
+        and turns[-1].get("role") == "user"
+        and turns[-1].get("content", "").strip() == prompt.strip()
+    ):
+        turns.pop()
+
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages.extend({"role": turn["role"], "content": turn["content"]} for turn in turns)
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
+def _has_tool_results(messages):
+    """
+    messages 裡是否已經有工具結果（role="tool"）。
+
+    最後一輪會拿掉工具、逼模型用手上的資料作答；但如果它連一次工具都還沒
+    跑過（例如第一輪就被中途放棄），手上根本沒有資料，逼它回答只會得到
+    一段瞎編的文字 —— 那種情況寧可維持原樣，讓它照常查資料。
+    """
+    for message in messages:
+        role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
+        if role == "tool":
+            return True
+    return False
 
 
 class _GroqRateLimited(Exception):
@@ -348,6 +391,19 @@ class HybridAIService:
                 groq_rate_limited = False
                 log.exception("%s — switching to next model.", groq_error)
 
+        return self._answer_with_gemini(
+            prompt, pharmacy, staff, history, deadline,
+            groq_error, groq_retry_after, groq_rate_limited,
+        )
+
+    def _answer_with_gemini(self, prompt, pharmacy, staff, history, deadline,
+                            groq_error, groq_retry_after, groq_rate_limited):
+        """
+        Groq 全滅（額度用完或故障）之後的備援：Gemini 多金鑰輪替。
+
+        抽成獨立方法是為了讓串流版也走同一段備援。兩份邏輯一分岔，之後只會
+        有一邊被修好，另一邊繼續偷偷壞掉。
+        """
         log.error("Every Groq model failed. Last Groq error: %s", groq_error)
 
         # 預算用完就別再指望 Gemini（沒設 key 時下面會先丟「額度用完」，會蓋掉真正原因）
@@ -461,6 +517,186 @@ class HybridAIService:
             "Artie could not reach the AI service just now. Please try again shortly."
         )
     
+    def stream_ai_with_tools(self, prompt, history=None):
+        """
+        ask_ai_with_tools 的串流版：同樣的流程，但邊產生邊 yield。
+
+        刻意不套 @traceable —— langsmith 對 generator 的 span 會在第一次
+        yield 前就結束，看起來像「沒有回應」；LLM 呼叫本身仍由 wrap_openai
+        記錄，所以不影響可觀測性。
+        """
+        pharmacy = self.request.user
+        staff = self.request.staff
+
+        groq_error = None
+        groq_retry_after = None
+        groq_rate_limited = True
+        deadline = time.monotonic() + AI_TOTAL_BUDGET_SECONDS
+
+        for model_name in GROQ_MODEL_CHAIN:
+            if time.monotonic() >= deadline:
+                break
+            sent = False
+            try:
+                for piece in self._stream_with_groq(
+                    model_name, prompt, pharmacy, staff, history, deadline=deadline
+                ):
+                    sent = True
+                    yield piece
+                return
+            except AIBudgetExceeded:
+                raise
+            except _GroqRateLimited as e:
+                groq_error = str(e)
+                groq_retry_after = e.retry_after
+                log.warning("Groq rate limited on %s — switching to next model.", model_name)
+            except _GroqFailed as e:
+                groq_error = str(e)
+                groq_rate_limited = False
+                log.error("%s — switching to next model.", groq_error)
+            except Exception as e:
+                groq_error = f"Groq unexpected error: {type(e).__name__}: {e}"
+                groq_rate_limited = False
+                log.exception("%s — switching to next model.", groq_error)
+
+            if sent:
+                # 已經有字送到瀏覽器了：換 model 或換 provider 都等於重講一次，
+                # 使用者會看到兩段接不起來的答案。寧可斷在這裡。
+                log.error("Groq stream on %s broke after a partial answer; stopping.", model_name)
+                return
+
+        # Gemini 沒有 token 串流（send_message 一次回完整段），所以這裡是
+        # 「憋到最後一次吐出」。慢，但至少不會把答案吞掉。
+        yield self._answer_with_gemini(
+            prompt, pharmacy, staff, history, deadline,
+            groq_error, groq_retry_after, groq_rate_limited,
+        )
+
+    def _stream_with_groq(self, model_name, prompt, pharmacy, staff, history, deadline):
+        """單一 model 的串流回合：有 tool call 就先跑工具，最後一輪把 token 吐出去。"""
+        messages = _build_groq_messages(prompt, history)
+        tools = get_groq_tools_definition()
+
+        for turn in range(1, GROQ_MAX_TURNS + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 3:
+                raise _budget_exceeded()
+            call_timeout = min(GROQ_REQUEST_TIMEOUT, max(3, int(remaining)))
+
+            # 最後一輪不再給它查資料的機會：手上已經有前幾輪的工具結果，逼它用
+            # 這些結果作答。否則它會再查一次、被判定「用滿輪數卻沒答案」，整個
+            # model 直接作廢，下一個 model 還要從零重跑。
+            force_answer = turn == GROQ_MAX_TURNS and _has_tool_results(messages)
+
+            try:
+                # 串流路徑不經過 with_raw_response，SDK 不會把 x-ratelimit-*
+                # 標頭交出來，所以這裡沒有剩餘額度的 log；額度資訊由
+                # _groq_chat() 的非串流呼叫（PII 檢查）負責回報。
+                stream = self.groq_client.chat.completions.create(
+                    model=model_name,
+                    max_completion_tokens=GROQ_MAX_COMPLETION_TOKENS,
+                    reasoning_effort="low",
+                    timeout=call_timeout,
+                    messages=messages,
+                    tools=tools,
+                    temperature=0.2,
+                    stream=True,
+                    **({"tool_choice": "none"} if force_answer else {}),
+                )
+            except APIStatusError as e:
+                if e.status_code == 429:
+                    raise _GroqRateLimited(
+                        f"{model_name}: HTTP 429 — {e.message}",
+                        retry_after=_retry_after_seconds(e),
+                    ) from e
+                raise _GroqFailed(f"{model_name}: HTTP {e.status_code} — {e.message}") from e
+
+            answer_parts = []
+            tool_calls = {}
+            finish_reason = None
+
+            try:
+                for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    finish_reason = choice.finish_reason or finish_reason
+                    delta = choice.delta
+                    if delta is None:
+                        continue
+
+                    if delta.content:
+                        answer_parts.append(delta.content)
+                        yield delta.content
+
+                    # tool call 在串流裡是「片段」：id/name 只來一次，arguments
+                    # 分好幾個 chunk 累加，所以要按 index 組回去。
+                    for fragment in (delta.tool_calls or []):
+                        slot = tool_calls.setdefault(
+                            fragment.index, {"id": "", "name": "", "arguments": ""}
+                        )
+                        if fragment.id:
+                            slot["id"] = fragment.id
+                        if fragment.function is not None:
+                            if fragment.function.name:
+                                slot["name"] = fragment.function.name
+                            if fragment.function.arguments:
+                                slot["arguments"] += fragment.function.arguments
+            except APIStatusError as e:
+                raise _GroqFailed(
+                    f"{model_name}: stream broke with HTTP {e.status_code}"
+                ) from e
+            except Exception as e:
+                raise _GroqFailed(
+                    f"{model_name}: stream broke ({type(e).__name__}: {e})"
+                ) from e
+
+            if tool_calls:
+                ordered = [slot for _, slot in sorted(tool_calls.items())]
+                messages.append({
+                    "role": "assistant",
+                    "content": "".join(answer_parts) or None,
+                    "tool_calls": [
+                        {
+                            "id": slot["id"],
+                            "type": "function",
+                            "function": {
+                                "name": slot["name"],
+                                "arguments": slot["arguments"],
+                            },
+                        }
+                        for slot in ordered
+                    ],
+                })
+                for slot in ordered:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": slot["id"],
+                        "content": self._run_tool_by_name(
+                            slot["name"], slot["arguments"], pharmacy, staff
+                        ),
+                    })
+                log.debug(
+                    "Groq stream turn %s ran %s tool(s) on %s.",
+                    turn, len(ordered), model_name,
+                )
+                continue
+
+            if finish_reason == "length":
+                raise _GroqFailed(
+                    f"{model_name}: hit the {GROQ_MAX_COMPLETION_TOKENS}-token output cap mid-answer."
+                )
+
+            text = "".join(answer_parts).strip()
+            if not text:
+                raise _GroqFailed(f"{model_name} returned an empty answer (turn {turn}).")
+            log.debug("Groq streamed the answer on turn %s using %s.", turn, model_name)
+            return
+
+        raise _GroqFailed(
+            f"{model_name} used {GROQ_MAX_TURNS} tool turns without a final answer."
+        )
+
     def _ask_with_groq(self, model_name, prompt, pharmacy, staff, history, deadline):
         """
         用單一個 model 把一題答完，答不出來就丟例外讓外層換 model。
@@ -472,17 +708,7 @@ class HybridAIService:
         """
         # 前綴固定 (system + tools) 才吃得到 prompt cache；history 是使用者
         # 這一輪對話的上下文，長度由 views 那一層先截好。
-        turns = list(history or [])
-        if (
-            turns
-            and turns[-1].get("role") == "user"
-            and turns[-1].get("content", "").strip() == prompt.strip()
-        ):
-            turns.pop()
-
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        messages.extend({"role": turn["role"], "content": turn["content"]} for turn in turns)
-        messages.append({"role": "user", "content": prompt})
+        messages = _build_groq_messages(prompt, history)
         tools = get_groq_tools_definition()
 
         for turn in range(1, GROQ_MAX_TURNS + 1):
@@ -491,7 +717,14 @@ class HybridAIService:
                 raise _budget_exceeded()
             # 單輪不能超過整題剩下的時間，否則一輪就把預算吃光
             call_timeout = min(GROQ_REQUEST_TIMEOUT, max(3, int(remaining)))
-            response = self._groq_chat(model_name, messages, tools, timeout=call_timeout)
+
+            # 最後一輪拿掉工具、逼它用手上的資料作答（前提是真的查過東西）
+            force_answer = turn == GROQ_MAX_TURNS and _has_tool_results(messages)
+
+            response = self._groq_chat(
+                model_name, messages, tools, timeout=call_timeout,
+                tool_choice="none" if force_answer else None,
+            )
             message = response.choices[0].message
 
             # 沒有 tool call 就代表它要講答案了
@@ -515,19 +748,27 @@ class HybridAIService:
             f"{model_name} used {GROQ_MAX_TURNS} tool turns without a final answer."
         )
 
-    def _groq_chat(self, model_name, messages, tools, timeout=GROQ_REQUEST_TIMEOUT):
+    def _groq_chat(self, model_name, messages, tools, timeout=GROQ_REQUEST_TIMEOUT,
+                   tool_choice=None):
         """單次呼叫 Groq：把 HTTP 錯誤轉成內部例外，並記錄 prompt cache 命中量。"""
         try:
             # 用 with_raw_response 才拿得到 x-ratelimit-* 標頭（剩餘額度）；
             # .parse() 之後的回傳跟一般 create() 完全一樣。
+            # tool_choice 只在真的要限定時才放進來：Groq 只接受 'none' / 'auto' /
+            # 'required'，傳 None（序列化成 null）會直接 400。
+            call_kwargs = {
+                "model": model_name,
+                "max_completion_tokens": GROQ_MAX_COMPLETION_TOKENS,
+                "reasoning_effort": "low",
+                "timeout": timeout,
+                "messages": messages,
+                "tools": tools,
+                "temperature": 0.2,
+            }
+            if tool_choice:
+                call_kwargs["tool_choice"] = tool_choice
             raw_response = self.groq_client.chat.completions.with_raw_response.create(
-                model=model_name,
-                max_completion_tokens=GROQ_MAX_COMPLETION_TOKENS,
-                reasoning_effort="low",
-                timeout=timeout,
-                messages=messages,
-                tools=tools,
-                temperature=0.2,
+                **call_kwargs
             )
         except APIStatusError as e:
             if e.status_code == 429:
@@ -568,8 +809,13 @@ class HybridAIService:
         return response
 
     def _run_tool(self, tool_call, pharmacy, staff):
+        """執行一次工具呼叫（非串流路徑拿到的 tool_call 物件）。"""
+        return self._run_tool_by_name(
+            tool_call.function.name, tool_call.function.arguments, pharmacy, staff
+        )
+
+    def _run_tool_by_name(self, func_name, raw_arguments, pharmacy, staff):
         """執行一次工具呼叫。任何失敗都只回錯誤字串給模型，不讓整題跟著掛掉。"""
-        func_name = tool_call.function.name
         tool_info = TOOL_REGISTRY.get(func_name)
 
         if not tool_info:
@@ -577,7 +823,7 @@ class HybridAIService:
             return f"Error: Tool '{func_name}' not registered."
 
         try:
-            raw_args = json.loads(tool_call.function.arguments)
+            raw_args = json.loads(raw_arguments)
             args = tool_info["schema"](**raw_args)
             result = tool_info["func"](pharmacy=pharmacy, staff=staff, **args.model_dump())
         except json.JSONDecodeError:
