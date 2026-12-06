@@ -1,0 +1,49 @@
+# Supabase 免費方案保活排程。
+#
+# 為什麼需要：Supabase 會暫停「過去 7 天沒有足夠 user database activity」的免費專案，
+# 一被暫停 Django 就全部連不上（OperationalError）。這裡直接對 Postgres 下一次真的
+# SELECT —— 不經過後端、不開任何對外端點、也不需要 header 密鑰。
+# 注意：一定要打到真的表，回一個常數不算活動。
+#
+# 時間說明：GitHub 的 schedule 只吃 UTC，沒有時區選項。
+#   15:17 UTC = 雪梨 02:17（10 月～4 月，AEDT，UTC+11）
+#   16:17 UTC = 雪梨 03:17（同上）
+#   其餘月份（AEST，UTC+10）會變成 01:17 / 02:17，一樣在半夜，保活不受影響。
+#   若堅持要固定雪梨當地 02:17，換季時把下面兩行各 +1 小時。
+#
+# 需要的 repo secret：SUPABASE_DATABASE_URL
+#   Settings → Secrets and variables → Actions → New repository secret
+#   值請用 Supavisor pooler 的連線字串（...pooler.supabase.com）。
+#   直連 db.<ref>.supabase.co 是 IPv6-only，GitHub runner 沒有 IPv6，會連不上。
+
+name: supabase-keepalive
+
+on:
+  schedule:
+    - cron: '17 15 * * *' # 雪梨 02:17（AEDT）
+    - cron: '17 16 * * *' # 雪梨 03:17（AEDT）
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run a real query against Postgres
+        env:
+          DATABASE_URL: ${{ secrets.SUPABASE_DATABASE_URL }}
+          PGSSLMODE: require
+          PGCONNECT_TIMEOUT: '15'
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "SUPABASE_DATABASE_URL is not set" >&2
+            exit 1
+          fi
+
+          # Django 常把 ?pgbouncer=true 掛在連線字串後面，psql(libpq) 不認得這個參數
+          # 會直接報 invalid URI query parameter，所以先切掉 query string，
+          # TLS 改由 PGSSLMODE=require 指定。
+          url="${DATABASE_URL%%\?*}"
+
+          psql "$url" -v ON_ERROR_STOP=1 \
+            -c 'select count(*) as pharmacies from public.websterpak_pharmacy;'
