@@ -26,4 +26,5 @@ _migration/
 
 
 # GCP service account 金鑰（曾誤入 git，現在只由環境變數提供）
-gcp-credentials.json
+
+dispensary-kanban-ai-09e1f2f7ccdf.json
